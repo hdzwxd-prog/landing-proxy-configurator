@@ -1,6 +1,10 @@
 # A6000 工作站落地代理
 
-在新的 `ssh a6000-1` 会话中运行 `landing status` 查看选定出口的实际公网地址。运行 `landing germany` 或 `landing nas04` 手动换出口。运行 `claude auth login`，在自己的浏览器打开终端给出的授权链接，把网页返回的授权码粘贴回同一个 SSH 终端。
+个人 Claude 订阅使用独立 Windows 普通用户。从自己的电脑运行 `ssh a6000-1-claude`，再运行 `claude`。可用 `claude auth status` 核对登录。首次使用若需要授权，运行 `claude auth login`，在个人浏览器打开授权链接，把授权码粘贴回同一个 SSH 终端。工作站管理员可访问用户文件。
+
+共享管理入口为 `ssh a6000-1`。在其中运行 `landing status` 查看实际公网地址，运行 `landing germany` 或 `landing nas04` 手动换出口。共享用户保留自己的 Claude 设置。
+
+管理员可通过 `personal/Install-PersonalClient.ps1` 为个人用户安装命令入口，参数为 Windows 用户名和 SSH 公钥文件。个人用户的 PATH 需包含 `%ProgramFiles%\ClaudeLandingA6000\personal-<用户名>`。个人启动器采用该用户的 Claude 配置，忽略项目级网关设置。每次启动时，它按需调用同一套网络检查；用户只拥有检查任务的读取和执行权限。该任务没有定时触发器。
 
 Windows 服务在工作站上独立运行，两跳都在该机配置。订阅提供第一跳，所选德国服务器提供第二跳。服务按整条线路的实际出口选择可用上游。单个上游故障时可换节点，德国出口由用户选择。系统代理由原客户端自行管理。
 
