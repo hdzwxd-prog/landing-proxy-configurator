@@ -16,8 +16,23 @@ class Boundaries(unittest.TestCase):
         for name in ("GermanyProxyManager.cs", "StrictPanel.cs", "ExitChecks.cs",
                      "edge-extension/controller.mjs", "App-Landing.Common.ps1", "Start-Claude-Landing.ps1"):
             text = (ROOT / name).read_text(encoding="utf-8-sig")
-            for obsolete in ("18484", "NAS04", "Set-IntegratedRoute", "mode.txt", "landing-choice.txt"):
+            for obsolete in ("18484", "Set-IntegratedRoute", "mode.txt", "landing-choice.txt"):
                 self.assertNotIn(obsolete, text, name)
+
+    def test_selected_exit_is_explicit_and_not_an_automatic_backup(self):
+        panel = (ROOT / "StrictPanel.cs").read_text(encoding="utf-8-sig")
+        apply = (ROOT / "strict/Set-StrictUpstream.ps1").read_text(encoding="utf-8-sig")
+        check = (ROOT / "strict/Start-StrictGermany.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn(' -ExitServer " + selected', panel)
+        self.assertIn('ReadExit() != selected', panel)
+        for name in ("Germany-SSH", "Germany-VLESS"):
+            self.assertIn("$config.rules=@('MATCH," + name + "')", apply)
+            self.assertIn("MATCH," + name, check)
+        self.assertIn("'dialer-proxy'='STRICT-UPSTREAM'", apply)
+        self.assertIn("'host-key'=$trusted", apply)
+        self.assertIn("$expected=@('212.121.132.230')", check)
+        self.assertIn(" -notin $expected", check)
+        self.assertNotIn("MATCH,DIRECT", apply)
 
     def test_runtime_does_not_enable_legacy_edge_policy(self):
         text = (ROOT / "GermanyProxyManager.cs").read_text(encoding="utf-8-sig")

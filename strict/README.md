@@ -1,7 +1,7 @@
 ﻿# 独立德国严格入口（分阶段部署，Code 完整验收未完成）
 
 这组工具用于 Firefox 和 Claude 的固定德国出口，本机只保留一个入口。
-18485 仅有 MATCH,Germany-VLESS，没有 DIRECT、NAS04、可变出口组或控制接口。
+0.5 版只使用 18485，唯一的 MATCH 规则由用户手动选定 Germany-VLESS 或 Germany-SSH。没有 DIRECT、自动回退组或控制接口。SSH 使用本机现有密钥路径，并从 known_hosts 核对指定主机。
 第一跳是明确选择的本机 HTTP/mixed 端口，没有自动选路。
 
 `StrictNetworkLock.cpp` 使用 Windows 原生 WFP 持久过滤器，按应用路径和 Claude 包身份限定连接。

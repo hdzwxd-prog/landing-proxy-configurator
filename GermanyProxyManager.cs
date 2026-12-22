@@ -78,7 +78,8 @@ namespace GermanyProxyManager
         private Button stopButton, testButton;
         private string stagedClashEndpoint;
         private Button advancedUpstreamButton;
-        private ComboBox upstreamChoiceBox;
+        private ComboBox upstreamChoiceBox, exitChoiceBox;
+        private Label targetLabel;
         private Button applyUpstreamButton;
         private bool routeBusy;
         private Timer statusTimer;
@@ -93,7 +94,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.4";
+            Text = "落地代理配置器 · 0.5";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -163,13 +164,14 @@ namespace GermanyProxyManager
             title.ForeColor = Color.White;
             title.Font = new Font(Font.FontFamily, 28, FontStyle.Bold, GraphicsUnit.Pixel);
             header.Controls.Add(title);
-            Line(header, "德国  /  法兰克福    ·    Vultr 机房", 562,30,330,32,18).ForeColor = Color.White;
+            Line(header, "德国    /    手动选择出口", 562,30,330,32,18).ForeColor = Color.White;
             Controls.Add(header);
 
             Panel status = CreateCard(new Point(24,104), new Size(872,149));
             Controls.Add(status);
             status.Controls.Add(CreateSectionTitle("德国出口", new Point(20,15)));
-            Line(status,"目标 IP   192.248.188.234",150,20,480,30,18).ForeColor = Navy;
+            targetLabel = Line(status,"",150,20,550,30,18);
+            targetLabel.ForeColor = Navy;
             testButton = ActionButton(status,"检测出口",706,14,142,true);
             testButton.Click += async delegate { await TestExitAsync(); };
             exitLabel = Line(status,"",20,56,825,39,22);
@@ -177,20 +179,35 @@ namespace GermanyProxyManager
 
             Panel upstream = CreateCard(new Point(24,269), new Size(872,141));
             Controls.Add(upstream);
-            upstream.Controls.Add(CreateSectionTitle("上游代理", new Point(20,14)));
-            Line(upstream, "订阅和节点在 Clash 或 Wanda 中选择。",150,19,680,28);
+            upstream.Controls.Add(CreateSectionTitle("上游代理", new Point(20,13)));
+            upstream.Controls.Add(CreateSectionTitle("出口服务器", new Point(320,13)));
             upstreamChoiceBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-                Location = new Point(23,60), Width = 298 };
+                Location = new Point(23,60), Width = 271 };
             upstream.Controls.Add(upstreamChoiceBox);
             stagedClashEndpoint = ReadClashEndpoint();
             UpdateUpstreamChoices(UpstreamChoiceIndex(ReadStrictChoice()));
-            advancedUpstreamButton = ActionButton(upstream,"Clash 端口",334,54,136);
+            exitChoiceBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(323,60), Width = 327 };
+            exitChoiceBox.Items.Add("192.248.188.234   ·   Vultr");
+            exitChoiceBox.Items.Add("212.121.132.230   ·   NAS04");
+            string active = ReadExit();
+            exitChoiceBox.SelectedIndex = active == "ssh" ? 1 : active == "vless" ? 0 : -1;
+            upstream.Controls.Add(exitChoiceBox);
+            advancedUpstreamButton = ActionButton(upstream,"Clash 端口",148,9,145);
+            advancedUpstreamButton.Height = 36;
+            advancedUpstreamButton.Font = new Font(Font.FontFamily, 15, GraphicsUnit.Pixel);
             advancedUpstreamButton.Click += delegate { EditUpstreamAddress(); };
-            applyUpstreamButton = ActionButton(upstream,"应用并重连",518,54,172,true);
+            applyUpstreamButton = ActionButton(upstream,"应用并重连",678,18,170,true);
             applyUpstreamButton.Click += async delegate { await ChangeRouteAsync(false,false); };
-            stopButton = ActionButton(upstream,"停止落地",704,54,144);
+            stopButton = ActionButton(upstream,"停止落地",678,76,170);
             stopButton.Click += async delegate { await ChangeRouteAsync(true,false); };
-            resultLabel = Line(upstream,"切换上游会短暂中断已接入的应用。系统代理保持不变。",21,104,827,30,15);
+            resultLabel = Line(upstream,"选好后点击应用才切换。所有接入的应用共用一个出口，不自动切换。",21,104,646,30,15);
+
+            exitChoiceBox.SelectedIndexChanged += delegate {
+                bool pending = ReadExit() != (exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless");
+                resultLabel.Text = pending ? "出口尚未切换。点击右侧按钮应用，上方仍显示当前线路。" : "出口与上方目标一致，不自动切换。";
+                resultLabel.ForeColor = pending ? Orange : Gray;
+            };
 
             Panel apps = CreateCard(new Point(24,426), new Size(872,194));
             Controls.Add(apps);
@@ -262,10 +279,11 @@ namespace GermanyProxyManager
             try {
                 string ip = await Task.Run(() => EdgeExitProbe.Run());
                 bool matches = MatchesLanding(ip);
-                edgeVerdict = "Edge 实测 " + ip + (matches == wantLanding
-                    ? (matches ? "，已走德国出口" : "，已离开德国出口")
+                bool known = MatchesServer(ip,"ssh") || MatchesServer(ip,"vless");
+                edgeVerdict = "Edge 实测 " + ip + ((wantLanding ? matches : !known)
+                    ? (matches ? "，与所选出口一致" : "，未使用这两台服务器")
                     : "，与开关不符！请保存网页并完整重开 Edge 再测");
-                edgeVerdictColor = matches == wantLanding ? Green : Red;
+                edgeVerdictColor = (wantLanding ? matches : !known) ? Green : Red;
             } catch (Exception ex) { edgeVerdict = ex.Message; edgeVerdictColor = Red; }
             finally {
                 edgeVerifiedKey = key;
@@ -308,7 +326,7 @@ namespace GermanyProxyManager
                     else if(command!="status")throw new InvalidOperationException("Expected on, off, or status");
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
                         ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
-                        exitText=exitLabel.Text, route=routeLabel.Text
+                        exitText=exitLabel.Text, route=routeLabel.Text, target=targetLabel.Text
                     });
                 }));
             } catch(Exception ex) {
@@ -573,7 +591,7 @@ namespace GermanyProxyManager
             if (!process.WaitForExit(timeoutMs))
                 throw new InvalidOperationException("操作超时");
             if (process.ExitCode != 0)
-                throw new InvalidOperationException("应用失败：" + errorRead.Result.Trim());
+                throw new InvalidOperationException(errorRead.Wait(750) ? "应用失败：" + errorRead.Result.Trim() : "应用未完成，请检查出口。");
         }
 
     }

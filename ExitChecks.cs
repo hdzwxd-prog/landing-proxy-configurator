@@ -44,11 +44,18 @@ namespace GermanyProxyManager
 
         private static string RouteKey()
         {
-            return CoreOwner() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint();
+            return CoreOwner() + "|" + ReadExit() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint();
         }
 
         private static bool MatchesLanding(string ip)
         {
+            return MatchesServer(ip,ReadExit());
+        }
+
+        private static bool MatchesServer(string ip, string server)
+        {
+            if (server == "ssh") return ip == "212.121.132.230";
+            if (server != "vless") return false;
             IPAddress parsed;
             return IPAddress.TryParse(ip, out parsed) && (parsed.ToString() == "192.248.188.234" ||
                 parsed.Equals(IPAddress.Parse("2a05:f480:1800:2d04:5400:5ff:fe92:1848")));
@@ -97,7 +104,7 @@ namespace GermanyProxyManager
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.4";
+                    request.UserAgent = "LandingProxyConfigurator/0.5";
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
                         IPAddress ip;

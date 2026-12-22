@@ -2,6 +2,18 @@ param([switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $exe=Join-Path $root 'strict-germany-core.exe'
+$config=Get-Content -LiteralPath (Join-Path $root 'config.json') -Raw | ConvertFrom-Json
+if(@($config.rules).Count -ne 1 -or $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485){throw 'Unexpected route'}
+$ssh=$config.rules[0] -eq 'MATCH,Germany-SSH'
+if($ssh){
+    $expected=@('212.121.132.230')
+    $identity=Join-Path $env:USERPROFILE '.ssh\id_rsa'
+    $node=@($config.proxies|Where-Object name -eq 'Germany-SSH')[0]
+    if($node.type -ne 'ssh' -or $node.server -ne $expected[0] -or $node.port -ne 22 -or !$node.'host-key' -or
+       $node.'private-key' -ne $identity -or $node.'dialer-proxy' -ne 'STRICT-UPSTREAM'){throw 'Invalid SSH route'}
+} elseif($config.rules[0] -eq 'MATCH,Germany-VLESS'){
+    $expected=@('192.248.188.234','2a05:f480:1800:2d04:5400:5ff:fe92:1848')
+} else {throw 'Unexpected exit rule'}
 $listener=Get-NetTCPConnection -State Listen -LocalPort 18485 -ErrorAction SilentlyContinue
 if($listener) {
     $owner=Get-Process -Id $listener[0].OwningProcess -ErrorAction Stop
@@ -13,13 +25,26 @@ if($listener) {
         $log=Join-Path $root $name
         if((Test-Path $log) -and (Get-Item $log).Length -gt 2MB){Move-Item $log ($log+'.previous') -Force}
     }
-    Start-Process -FilePath $exe -ArgumentList ('-d "'+$root+'" -f "'+(Join-Path $root 'config.json')+'"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root 'core.out.log') -RedirectStandardError (Join-Path $root 'core.err.log') | Out-Null
+    $savedPaths=$env:SAFE_PATHS
+    try {
+        if($ssh){$env:SAFE_PATHS=$identity}
+        $owner=Start-Process -FilePath $exe -ArgumentList ('-d "'+$root+'" -f "'+(Join-Path $root 'config.json')+'"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root 'core.out.log') -RedirectStandardError (Join-Path $root 'core.err.log') -PassThru
+    } finally {$env:SAFE_PATHS=$savedPaths}
     Start-Sleep -Milliseconds 700
 }
 $verified=$false
-foreach($url in @('https://api.ipify.org','https://ipinfo.io/ip')) {
-    $result=& curl.exe --silent --fail --proxy http://127.0.0.1:18485 --connect-timeout 8 --max-time 12 $url
-    if($LASTEXITCODE -eq 0 -and "$result".Trim() -in @('192.248.188.234','2a05:f480:1800:2d04:5400:5ff:fe92:1848')){$verified=$true;break}
-}
+$noProxy=$env:NO_PROXY
+try {
+    $env:NO_PROXY=$null
+    foreach($url in @('https://api.ipify.org','https://ipinfo.io/ip')) {
+        $result=& "$env:WINDIR\System32\curl.exe" -q --silent --fail --proxy http://127.0.0.1:18485 --connect-timeout 8 --max-time 12 $url
+        if($LASTEXITCODE -ne 0){continue}
+        if("$result".Trim() -notin $expected){throw 'Exit does not match selected server'}
+        $current=Get-NetTCPConnection -State Listen -LocalPort 18485 -ErrorAction Stop | Select-Object -First 1
+        if($owner.HasExited -or $current.OwningProcess -ne $owner.Id){throw 'Route changed during verification'}
+        $verified=$true
+        break
+    }
+} finally {$env:NO_PROXY=$noProxy}
 if(-not $verified){throw 'Germany-only exit check failed. No alternative route was selected.'}
 Write-Output ('Strict Germany verified: '+$result)
