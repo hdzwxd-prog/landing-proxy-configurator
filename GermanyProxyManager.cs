@@ -94,7 +94,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.6";
+            Text = "落地代理配置器 · 0.7";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -200,17 +200,15 @@ namespace GermanyProxyManager
             advancedUpstreamButton.Height = 36;
             advancedUpstreamButton.Font = new Font(Font.FontFamily, 15, GraphicsUnit.Pixel);
             advancedUpstreamButton.Click += delegate { EditUpstreamAddress(); };
-            applyUpstreamButton = ActionButton(upstream,"应用并重连",678,18,170,true);
+            applyUpstreamButton = ActionButton(upstream,"重新连接",678,18,170,true);
             applyUpstreamButton.Click += async delegate { await ChangeRouteAsync(false,false); };
             stopButton = ActionButton(upstream,"停止落地",678,76,170);
             stopButton.Click += async delegate { await ChangeRouteAsync(true,false); };
-            resultLabel = Line(upstream,"选好后点击应用才切换。所有接入的应用共用一个出口，不自动切换。",21,104,646,30,15);
+            resultLabel = Line(upstream,"运行中选定即切换，旧连接会断开。检测在后台进行，故障不换出口。",21,104,646,30,15);
 
-            exitChoiceBox.SelectedIndexChanged += delegate {
-                bool pending = ReadExit() != (exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless");
-                resultLabel.Text = pending ? "出口尚未切换。点击右侧按钮应用，上方仍显示当前线路。" : "出口与上方目标一致，不自动切换。";
-                resultLabel.ForeColor = pending ? Orange : Gray;
-            };
+            // Only a user selection changes the active route. Startup and refresh are read-only.
+            exitChoiceBox.SelectionChangeCommitted += async delegate { await CommitSelectionAsync(); };
+            upstreamChoiceBox.SelectionChangeCommitted += async delegate { await CommitSelectionAsync(); };
 
             Panel apps = CreateCard(new Point(24,426), new Size(872,194));
             Controls.Add(apps);
@@ -266,7 +264,7 @@ namespace GermanyProxyManager
 
         private string EdgeRouteKey()
         {
-            return edgeLandingCheck.Checked + "|" + RouteKey() + "|" + GetSystemProxy();
+            return routeRevision + "|" + edgeLandingCheck.Checked + "|" + RouteKey() + "|" + GetSystemProxy();
         }
 
         private async Task CheckEdgeExitAsync()
@@ -385,6 +383,7 @@ namespace GermanyProxyManager
                 MessageBox.Show("操作正在进行，完成后请再退出。", "落地代理配置器");
                 return;
             }
+            CancelExitProbe();
             if (!CleanupOnExit(!systemExit) && !systemExit) {
                 e.Cancel = true; allowExit = false; return;
             }

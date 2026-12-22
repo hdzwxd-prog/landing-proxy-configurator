@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Cache;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace GermanyProxyManager
@@ -35,7 +36,16 @@ namespace GermanyProxyManager
         }
 
         private ExitMeasurement measurement;
-        private bool testing;
+        private CancellationTokenSource activeProbe;
+        private bool testing { get { return activeProbe != null; } }
+        private int routeRevision;
+
+        private void CancelExitProbe()
+        {
+            var previous = activeProbe;
+            activeProbe = null;
+            if (previous != null) previous.Cancel();
+        }
 
         private static int CoreOwner()
         {
@@ -73,31 +83,49 @@ namespace GermanyProxyManager
             if (measurement == null || !measurement.Fresh) await TestExitAsync();
         }
 
-        private async Task TestExitAsync(bool afterApply = false)
+        private async void StartBackgroundProbe()
         {
-            if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
-            string route = RouteKey();
-            testing = true;
-            if (!afterApply) operationTime.Restart();
-            statusTimer.Interval = 250;
-            stage = "正在核对公网出口";
-            measurement = null;
-            RefreshStatus();
-            try {
-                var result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route));
-                if (route == RouteKey() && !routeBusy) measurement = result;
-            } catch { measurement = new ExitMeasurement(route,null,"检测失败，请重试"); }
-            finally {
-                testing = false;
-                if (!IsDisposed) {
-                    statusTimer.Interval = 2000;
-                    operationTime.Stop();
-                    RefreshStatus();
+            try { await TestExitAsync(); }
+            catch (Exception) {
+                if (!IsDisposed && !testing && !routeBusy) {
+                    exitLabel.Text = "出口未确认，请重新检测";
+                    exitLabel.ForeColor = Red;
                 }
             }
         }
 
-        private static ExitMeasurement CheckExit(int port, string program, string route)
+        private async Task TestExitAsync()
+        {
+            if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
+            string route = RouteKey();
+            var probe = new CancellationTokenSource();
+            activeProbe = probe;
+            operationTime.Restart();
+            statusTimer.Interval = 250;
+            stage = "后台检测出口，尚未确认";
+            measurement = null;
+            RefreshStatus();
+            ExitMeasurement result = null;
+            try {
+                result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+            } catch (OperationCanceledException) { }
+              catch (Exception) { result = new ExitMeasurement(route,null,"检测失败，请重试"); }
+            finally {
+                // Even A -> B -> A must ignore A's first result and its timer cleanup.
+                if (activeProbe == probe) {
+                    activeProbe = null;
+                    if (!IsDisposed && !allowExit) {
+                        if (!routeBusy && route == RouteKey()) measurement = result;
+                        statusTimer.Interval = 2000;
+                        operationTime.Stop();
+                        RefreshStatus();
+                    }
+                }
+                probe.Dispose();
+            }
+        }
+
+        private static ExitMeasurement CheckExit(int port, string program, string route, CancellationToken cancellation)
         {
             int owner = ListenerOwner(port, program);
             if (owner == 0) return new ExitMeasurement(route, null, "无法核实入口进程");
@@ -105,13 +133,15 @@ namespace GermanyProxyManager
             var proxy = new WebProxy("http://127.0.0.1:" + port, false);
             foreach (string url in new[] { "https://api.ipify.org", "https://ipinfo.io/ip" }) {
                 try {
+                    cancellation.ThrowIfCancellationRequested();
                     var request = (HttpWebRequest)WebRequest.Create(url);
                     request.Proxy = proxy;
                     request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.6";
+                    request.UserAgent = "LandingProxyConfigurator/0.7";
+                    using (cancellation.Register(request.Abort))
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
                         IPAddress ip;

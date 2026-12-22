@@ -3,7 +3,9 @@ param([switch]$CheckOnly,[switch]$VerifyInManager)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $exe=Join-Path $root 'strict-germany-core.exe'
-$config=Get-Content -LiteralPath (Join-Path $root 'config.json') -Raw | ConvertFrom-Json
+$configPath=Join-Path $root 'config.json'
+$stamp=[IO.File]::GetLastWriteTimeUtc($configPath)
+$config=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 if(@($config.rules).Count -ne 1 -or $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485){throw 'Unexpected route'}
 $ssh=$config.rules[0] -eq 'MATCH,Germany-SSH'
 if($ssh){
@@ -28,7 +30,9 @@ if($listener) {
     }
     $savedPaths=$env:SAFE_PATHS
     try {
-        if($ssh){$env:SAFE_PATHS=$identity}
+        if($ssh -or $config.'external-controller'){
+            $env:SAFE_PATHS=Join-Path $env:USERPROFILE '.ssh\id_rsa'
+        }
         $owner=Start-Process -FilePath $exe -ArgumentList ('-d "'+$root+'" -f "'+(Join-Path $root 'config.json')+'"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root 'core.out.log') -RedirectStandardError (Join-Path $root 'core.err.log') -PassThru
     } finally {$env:SAFE_PATHS=$savedPaths}
     $wait=[Diagnostics.Stopwatch]::StartNew()
@@ -54,7 +58,7 @@ try {
         if($LASTEXITCODE -ne 0){continue}
         if("$result".Trim() -notin $expected){throw 'Exit does not match selected server'}
         $current=Get-RouteListener 18485
-        if($owner.HasExited -or $current.OwningProcess -ne $owner.Id){throw 'Route changed during verification'}
+        if($owner.HasExited -or $current.OwningProcess -ne $owner.Id -or [IO.File]::GetLastWriteTimeUtc($configPath) -ne $stamp){throw 'Route changed during verification'}
         $verified=$true
         break
     }

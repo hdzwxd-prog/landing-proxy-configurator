@@ -1,9 +1,54 @@
-param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager)
+param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager,[switch]$FastSwitch)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'RouteListener.ps1')
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $mutex=[Threading.Mutex]::new($false,'Local\StrictGermanyRoute18485')
 $held=$false
+
+# A private, authenticated loopback controller belongs to this core, never to the upstream.
+function New-LocalController($config) {
+    $local=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    try {
+        $local.Start()
+        $address='127.0.0.1:'+$local.LocalEndpoint.Port
+    } finally { $local.Stop() }
+    $random=[Security.Cryptography.RandomNumberGenerator]::Create()
+    $bytes=New-Object byte[] 32
+    try { $random.GetBytes($bytes) } finally { $random.Dispose() }
+    $config | Add-Member -NotePropertyName 'external-controller' -NotePropertyValue $address -Force
+    $config | Add-Member -NotePropertyName secret -NotePropertyValue ([Convert]::ToBase64String($bytes)) -Force
+}
+
+function Invoke-RouteApi($config,$core,[string]$method,[string]$suffix,[string]$body='') {
+    $address=$config.'external-controller'
+    if($address -notmatch '^127\.0\.0\.1:(\d+)$' -or $config.secret.Length -lt 40){throw 'Controller unavailable'}
+    $api=Get-RouteListener ([int]$Matches[1])
+    if(!$api -or $api.OwningProcess -ne $core.Id -or $core.HasExited){throw 'Controller owner changed'}
+    $req=[Net.HttpWebRequest]::Create("http://$address/$suffix")
+    $req.Proxy=$null
+    $req.Method=$method
+    $req.AllowAutoRedirect=$false
+    $req.KeepAlive=$false
+    $req.Timeout=$req.ReadWriteTimeout=1800
+    $req.ServicePoint.Expect100Continue=$false
+    $req.Headers['Authorization']='Bearer '+$config.secret
+    if($body){
+        $data=[Text.Encoding]::UTF8.GetBytes($body)
+        $req.ContentType='application/json'
+        $req.ContentLength=$data.Length
+        $stream=$req.GetRequestStream()
+        try { $stream.Write($data,0,$data.Length) } finally { $stream.Dispose() }
+    }
+    $response=$req.GetResponse()
+    try {
+        if($method -eq 'GET'){
+            $reader=[IO.StreamReader]::new($response.GetResponseStream())
+            try { return ($reader.ReadToEnd()|ConvertFrom-Json) } finally { $reader.Dispose() }
+        }
+        if([int]$response.StatusCode -ne 204){throw 'Controller rejected operation'}
+    } finally { $response.Dispose() }
+}
+
 try {
     try{$held=$mutex.WaitOne(30000)}catch [Threading.AbandonedMutexException]{$held=$true}
     if(-not $held){throw 'Another Germany-only operation is in progress.'}
@@ -41,8 +86,32 @@ try {
             }
             $config.rules=@('MATCH,Germany-SSH')
         }
+        $hot=$listener -and $FastSwitch -and $config.'external-controller' -and $config.secret
+        if($hot){
+            if($config.'external-controller' -eq $endpointValue){throw 'Invalid upstream port'}
+        } else { New-LocalController $config }
         $newPath=$path+'.pending'
         [IO.File]::WriteAllText($newPath,($config|ConvertTo-Json -Depth 30),[Text.UTF8Encoding]::new($false))
+        if($hot){
+            try {
+                Invoke-RouteApi $config $p PUT 'configs?force=true' (@{path=$newPath}|ConvertTo-Json -Compress)
+                Invoke-RouteApi $config $p DELETE 'connections'
+                $active=Invoke-RouteApi $config $p GET 'rules'
+                $expectedName=$config.rules[0].Substring(6)
+                if(@($active.rules).Count -ne 1 -or $active.rules[0].proxy -ne $expectedName -or
+                   (Get-RouteListener 18485).OwningProcess -ne $p.Id){throw 'Config not active'}
+                [IO.File]::Replace($newPath,$path,($path+'.previous'))
+                Set-Content (Join-Path $root 'upstream-choice.txt') $Choice -Encoding ASCII
+                Set-Content (Join-Path $root 'enabled.txt') 'true' -Encoding ASCII
+            } catch {
+                # Ambiguous cutover must not leave the old exit active.
+                Set-Content (Join-Path $root 'enabled.txt') 'false' -Encoding ASCII
+                if(!$p.HasExited){Stop-Process -InputObject $p -ErrorAction Stop}
+                throw 'Live route change unconfirmed. Stopped the application proxy.'
+            }
+            if(!$VerifyInManager){ & (Join-Path $root 'Start-StrictGermany.ps1') -CheckOnly }
+            return
+        }
         $savedPaths=$env:SAFE_PATHS
         try {
             if($ExitServer -eq 'ssh'){$env:SAFE_PATHS=$identity}

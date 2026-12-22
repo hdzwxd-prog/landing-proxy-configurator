@@ -57,22 +57,40 @@ namespace GermanyProxyManager
             if (trayStatusItem != null) trayStatusItem.Text = exitLabel.Text;
         }
 
+        private void RestoreActiveChoice()
+        {
+            if (!EnabledOnDisk() || CoreOwner() == 0) return;
+            string active = ReadExit();
+            exitChoiceBox.SelectedIndex = active == "ssh" ? 1 : active == "vless" ? 0 : -1;
+            stagedClashEndpoint = ReadClashEndpoint();
+            UpdateUpstreamChoices(UpstreamChoiceIndex(ReadStrictChoice()));
+        }
+
         private async Task ChangeRouteAsync(bool stop, bool recover)
         {
-            if (routeBusy || testing || allowExit || (recover && (!EnabledOnDisk() || IsListening(18485)))) return;
+            if (routeBusy || allowExit || (recover && (!EnabledOnDisk() || IsListening(18485)))) return;
             string choice = UpstreamChoiceFromIndex(upstreamChoiceBox.SelectedIndex);
             if (!recover && !stop && exitChoiceBox.SelectedIndex < 0) return;
             string selected = exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless";
             string endpoint = choice == "wanda" ? "127.0.0.1:7892" : stagedClashEndpoint;
             if (!stop && !recover && !IsListening(ParseEndpointPort(endpoint))) {
+                RestoreActiveChoice();
                 resultLabel.Text = "未检测到 " + endpoint + "，请先启动相应的上游。原设置未改动。";
                 resultLabel.ForeColor = Red;
                 return;
             }
+            int previousOwner = CoreOwner();
+            bool switching = !stop && !recover && previousOwner > 0 &&
+                (selected != ReadExit() || choice != ReadStrictChoice() ||
+                 (choice == "clash" && endpoint != ReadClashEndpoint()));
             routeBusy = true;
+            routeRevision++;
+            CancelExitProbe();
             operationTime.Restart();
             statusTimer.Interval = 250;
-            stage = stop ? "正在停止服务" : recover ? "正在恢复原线路" : "正在校验配置并启动服务";
+            stage = stop ? "正在停止服务" : recover ? "正在恢复原线路" : switching ? "正在切换线路" : "正在校验配置并启动服务";
+            appConnectionLabel.Text = "上次应用检查结果已清除，需重新核对本机连接。";
+            appConnectionLabel.ForeColor = Gray;
             measurement = null;
             edgeVerifiedKey = null;
             if (stop) edgeLease.SetEnabled(false);
@@ -86,6 +104,7 @@ namespace GermanyProxyManager
                     else {
                         string script = recover ? "Start-StrictGermany.ps1" : "Set-StrictUpstream.ps1";
                         string args = recover ? "" : " -ExitServer " + selected + " -Choice " + choice + " -Endpoint \"" + endpoint + "\"";
+                        if (switching) args += " -FastSwitch";
                         RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(StrictDir,script) + "\" -VerifyInManager" + args);
                         if (!recover && choice == "clash") File.WriteAllText(ClashEndpointFile,endpoint);
                     }
@@ -93,8 +112,11 @@ namespace GermanyProxyManager
                 if (!recover && !stop && ReadExit() != selected) throw new InvalidOperationException("未应用所选出口");
                 if (!stop && (!EnabledOnDisk() || CoreOwner() == 0)) throw new InvalidOperationException("入口未就绪");
                 applied = true;
-                resultLabel.Text = stop ? "已停止。系统代理保持不变。" : "服务已就绪，正在核对所选出口。";
+                resultLabel.Text = stop ? "已停止。系统代理保持不变。" :
+                    String.Format("{0}，耗时 {1:0.00} 秒。出口验证结果见上方。",
+                        previousOwner == CoreOwner() ? "已切换" : "服务已启动", operationTime.Elapsed.TotalSeconds);
             } catch {
+                RestoreActiveChoice();
                 resultLabel.Text = stop ? "未能确认停止，请检查服务。" : "应用或校验失败。请核对上方目标与实测地址，未自动切换。";
                 resultLabel.ForeColor = Red;
             } finally {
@@ -103,16 +125,21 @@ namespace GermanyProxyManager
                 statusTimer.Interval = 2000;
                 RefreshStatus();
             }
-            if (stop || !applied || IsDisposed) return;
-            double ready = operationTime.Elapsed.TotalSeconds;
-            operationTime.Start();
-            await TestExitAsync(true);
-            operationTime.Stop();
-            if (IsDisposed) return;
-            double elapsed = operationTime.Elapsed.TotalSeconds;
-            resultLabel.ForeColor = Gray;
-            resultLabel.Text = String.Format("上次操作    服务就绪 {0:0.0} 秒    出口检测 {1:0.0} 秒    共 {2:0.0} 秒",
-                ready, elapsed - ready, elapsed);
+            if (!stop && applied && !IsDisposed) StartBackgroundProbe();
+        }
+
+        private async Task CommitSelectionAsync()
+        {
+            if (routeBusy || allowExit || exitChoiceBox.SelectedIndex < 0 || upstreamChoiceBox.SelectedIndex < 0) return;
+            if (!EnabledOnDisk() || CoreOwner() == 0) {
+                resultLabel.Text = "已选择。点击开启落地后生效。";
+                resultLabel.ForeColor = Gray;
+                return;
+            }
+            if (ReadExit() == (exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless") &&
+                ReadStrictChoice() == UpstreamChoiceFromIndex(upstreamChoiceBox.SelectedIndex) &&
+                (upstreamChoiceBox.SelectedIndex == 1 || stagedClashEndpoint == ReadClashEndpoint())) return;
+            await ChangeRouteAsync(false,false);
         }
 
         private void RefreshStatus()
@@ -126,9 +153,9 @@ namespace GermanyProxyManager
             string upstream = choice == "wanda" ? "Wanda  127.0.0.1:7892" :
                 choice == "clash" ? "Clash  " + ReadClashEndpoint() : "上游未知";
             routeLabel.Text = (owner > 0 ? "本机入口  127.0.0.1:18485     →     " : "上次选择    ") + upstream;
-            applyUpstreamButton.Text = owner > 0 ? "应用并重连" : "开启落地";
-            stopButton.Enabled = !testing && !routeBusy && (enabled || owner > 0);
-            applyUpstreamButton.Enabled = advancedUpstreamButton.Enabled = upstreamChoiceBox.Enabled = exitChoiceBox.Enabled = !routeBusy && !testing;
+            applyUpstreamButton.Text = owner > 0 ? "重新连接" : "开启落地";
+            stopButton.Enabled = !routeBusy && (enabled || owner > 0);
+            applyUpstreamButton.Enabled = advancedUpstreamButton.Enabled = upstreamChoiceBox.Enabled = exitChoiceBox.Enabled = !routeBusy;
             testButton.Enabled = !routeBusy && !testing && enabled && owner > 0;
             RenderExit(owner);
             if (trayStatusItem != null) trayStatusItem.Text = exitLabel.Text;
