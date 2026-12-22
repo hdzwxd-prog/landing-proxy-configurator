@@ -15,7 +15,6 @@ Firefox / Claude 的德国断网保护独立保留。
 签名私钥留在 LocalAppData/EdgeSession/package.pem，ACL 仅当前用户可访问，不提交 Git。
 该方案仅用于域成员设备，非域成员不能沿用静默安装结论。
 
-2026-11-24 日常 Edge 实测：关闭时 140.245.46.71，开启时所选 NAS04 212.121.132.230，关闭后恢复 140.245.46.71；系统代理仍为 Wanda 7892。扩展使用普通落地 18484，Claude 登录独立使用 Firefox/德国 18485。
 
 非域设备的开发测试安装需要 Edge 扩展权限（proxy、privacy、nativeMessaging、alarms）：
 
@@ -38,3 +37,5 @@ InPrivate 不在声明覆盖范围。扩展不读取网页、Cookie、账号或�
 - https://developer.chrome.com/docs/extensions/reference/api/proxy
 - https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging
 - https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle
+
+0.4 版仅允许使用 127.0.0.1:18485。旧扩展无法确认入口时，开关保持关闭。更新后应在浏览器内核实出口。

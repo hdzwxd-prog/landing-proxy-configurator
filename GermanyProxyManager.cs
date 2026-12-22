@@ -61,50 +61,25 @@ namespace GermanyProxyManager
     internal sealed partial class MainForm : Form
     {
         private static readonly string RouterDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter");
-        private static readonly string ModeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\mode.txt");
-        private static readonly string UpstreamChoiceFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\upstream-choice.txt");
         private static readonly string ClashEndpointFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\clash-upstream.txt");
-        private const string RouterTask = "Germany Rule Router 18484";
-        private static readonly string CleanupScript = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\Stop-Germany-Proxy.ps1");
-        private static readonly string RestartScript = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\Restart-Germany-Router.ps1");
-        private static readonly string StartScript = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\Start-Germany-Router.ps1");
-        private static readonly string UpstreamScript = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\Set-Germany-Upstream.ps1");
-        private static readonly string LandingChoiceFile = RouterDir + @"\landing-choice.txt";
-        private static readonly string LandingScript = RouterDir + @"\Set-Landing-Exit.ps1";
         private const string InternetSettings = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
         private readonly Color Navy = Color.FromArgb(24, 49, 83);
         private readonly Color Blue = Color.FromArgb(34, 113, 219);
-        private readonly Color PaleBlue = Color.FromArgb(235, 244, 255);
         private readonly Color Green = Color.FromArgb(26, 151, 92);
         private readonly Color Red = Color.FromArgb(205, 64, 68);
         private readonly Color Orange = Color.FromArgb(215, 126, 28);
         private readonly Color Gray = Color.FromArgb(101, 112, 126);
 
-        private Label modeValue;
-        private Label systemProxyValue;
-        private Label wandaStatus;
-        private Label strictSummary;
-        private Label regularSummary;
-        private Label strictResult;
-        private Label regularResult;
-        private Label resultLabel;
-        private Label appConnectionLabel;
+
+        private Label routeLabel, exitLabel, resultLabel, appConnectionLabel, edgePolicyLabel;
         private CheckBox edgeLandingCheck;
-        private Label edgePolicyLabel;
         private bool edgePolicyBusy;
-        private Button offButton;
-        private Button foreignButton;
-        private Button globalButton;
-        private Button appsButton;
-        private Button testButton;
-        private Button reconnectButton;
-        private Button refreshStatusButton;
+        private Button stopButton, testButton;
         private string stagedClashEndpoint;
         private Button advancedUpstreamButton;
         private ComboBox upstreamChoiceBox;
         private Button applyUpstreamButton;
-        private ComboBox landingChoiceBox;
         private bool routeBusy;
         private Timer statusTimer;
         private NotifyIcon trayIcon;
@@ -118,17 +93,16 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.3";
+            Text = "落地代理配置器 · 0.4";
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(1100, Math.Min(1040, Screen.PrimaryScreen.WorkingArea.Height - 90));
+            ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
-            MinimumSize = new Size(1100, 760);
+            MinimumSize = new Size(690, 480);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(246, 248, 251);
             Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Regular, GraphicsUnit.Pixel);
 
             BuildUi();
-            BuildStrictPanel();
             BuildTray();
             RefreshStatus();
             startInTray = Environment.GetCommandLineArgs().Any(
@@ -136,7 +110,7 @@ namespace GermanyProxyManager
             HandleCreated += async delegate {
                 if (edgeControl != null) return;
                 edgeControl = new EdgeSessionControl(HandleEdgeControl);
-                await TestAllExitsAsync();
+                await TestExitAsync();
             };
 
             FormClosing += HandleFormClosing;
@@ -148,7 +122,7 @@ namespace GermanyProxyManager
 
             statusTimer = new Timer();
             statusTimer.Interval = 2000;
-            statusTimer.Tick += delegate { RefreshStatus(); RefreshStrictPanel(); };
+            statusTimer.Tick += delegate { RefreshStatus(); };
             statusTimer.Start();
         }
 
@@ -164,198 +138,84 @@ namespace GermanyProxyManager
             base.SetVisibleCore(value);
         }
 
+        private Label Line(Control parent, string text, int x, int y, int width, int height, int size = 16)
+        {
+            var label = new Label { Text = text, Location = new Point(x,y), Size = new Size(width,height),
+                AutoEllipsis = true, ForeColor = Gray,
+                Font = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel) };
+            parent.Controls.Add(label);
+            return label;
+        }
+
+        private Button ActionButton(Control parent, string text, int x, int y, int width, bool primary = false)
+        {
+            var button = new Button { Text = text, Location = new Point(x,y), Size = new Size(width,42) };
+            StyleActionButton(button, primary ? Blue : Color.White, primary ? Color.White : Navy);
+            if (!primary) button.FlatAppearance.BorderColor = Color.FromArgb(194,207,223);
+            parent.Controls.Add(button);
+            return button;
+        }
+
         private void BuildUi()
         {
-            Panel header = new Panel();
-            header.Dock = DockStyle.Top;
-            header.Height = 110;
-            header.BackColor = Navy;
+            var header = new Panel { BackColor = Navy, Size = new Size(920,84), Dock = DockStyle.Top };
+            var title = CreateSectionTitle("落地代理配置器", new Point(26,23));
+            title.ForeColor = Color.White;
+            title.Font = new Font(Font.FontFamily, 28, FontStyle.Bold, GraphicsUnit.Pixel);
+            header.Controls.Add(title);
+            Line(header, "德国  /  法兰克福    ·    Vultr 机房", 562,30,330,32,18).ForeColor = Color.White;
             Controls.Add(header);
 
-            Label title = new Label();
-            title.Text = "落地代理配置器";
-            title.ForeColor = Color.White;
-            title.Font = new Font("Microsoft YaHei UI", 40F, FontStyle.Bold, GraphicsUnit.Pixel);
-            title.AutoSize = true;
-            title.Location = new Point(34, 18);
-            header.Controls.Add(title);
+            Panel status = CreateCard(new Point(24,104), new Size(872,149));
+            Controls.Add(status);
+            status.Controls.Add(CreateSectionTitle("德国出口", new Point(20,15)));
+            Line(status,"目标 IP   192.248.188.234",150,20,480,30,18).ForeColor = Navy;
+            testButton = ActionButton(status,"检测出口",706,14,142,true);
+            testButton.Click += async delegate { await TestExitAsync(); };
+            exitLabel = Line(status,"",20,56,825,39,22);
+            routeLabel = Line(status,"",20,105,828,32);
 
-            Label subtitle = new Label();
-            subtitle.Text = "Firefox / Claude 使用固定德国线路。下方“常规落地”只控制接入 18484 的应用。";
-            subtitle.ForeColor = Color.FromArgb(194, 211, 232);
-            subtitle.AutoSize = true;
-            subtitle.Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Regular, GraphicsUnit.Pixel);
-            subtitle.Location = new Point(38, 76);
-            header.Controls.Add(subtitle);
-
-            Panel statusCard = CreateCard(new Point(28, 134), new Size(1044, 154));
-            Controls.Add(statusCard);
-
-            Label statusTitle = CreateSectionTitle("线路状态", new Point(26, 17));
-            statusCard.Controls.Add(statusTitle);
-
-            refreshStatusButton = new Button();
-            refreshStatusButton.Text = "刷新状态";
-            refreshStatusButton.Size = new Size(112, 38);
-            refreshStatusButton.Location = new Point(900, 12);
-            StyleActionButton(refreshStatusButton, Color.White, Navy);
-            refreshStatusButton.FlatAppearance.BorderColor = Color.FromArgb(190, 201, 214);
-            refreshStatusButton.Click += async delegate { await TestAllExitsAsync(); };
-            statusCard.Controls.Add(refreshStatusButton);
-
-            wandaStatus = CreateStatusLabel("", new Point(186, 19));
-            strictSummary = CreateStatusLabel("", new Point(26, 53));
-            regularSummary = CreateStatusLabel("", new Point(26, 83));
-            statusCard.Controls.Add(wandaStatus);
-            statusCard.Controls.Add(strictSummary);
-            statusCard.Controls.Add(regularSummary);
-
-            modeValue = new Label();
-            modeValue.AutoSize = true;
-            modeValue.Location = new Point(26, 118);
-            modeValue.ForeColor = Gray;
-            statusCard.Controls.Add(modeValue);
-
-            systemProxyValue = new Label();
-            systemProxyValue.AutoSize = true;
-            systemProxyValue.Location = new Point(540, 118);
-            systemProxyValue.ForeColor = Gray;
-            statusCard.Controls.Add(systemProxyValue);
-
-            Label interfaceTitle = CreateSectionTitle("上游代理", new Point(32, 310));
-            Controls.Add(interfaceTitle);
-
-            Label interfaceHint = new Label();
-            interfaceHint.Text = "选择上游后自动使用对应地址；只有客户端端口变化时才需要高级设置。";
-            interfaceHint.ForeColor = Gray;
-            interfaceHint.AutoSize = true;
-            interfaceHint.Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Regular, GraphicsUnit.Pixel);
-            interfaceHint.Location = new Point(34, 348);
-            Controls.Add(interfaceHint);
-
+            Panel upstream = CreateCard(new Point(24,269), new Size(872,141));
+            Controls.Add(upstream);
+            upstream.Controls.Add(CreateSectionTitle("上游代理", new Point(20,14)));
+            Line(upstream, "订阅和节点在 Clash 或 Wanda 中选择。",150,19,680,28);
+            upstreamChoiceBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(23,60), Width = 298 };
+            upstream.Controls.Add(upstreamChoiceBox);
             stagedClashEndpoint = ReadClashEndpoint();
-            upstreamChoiceBox = new ComboBox();
-            upstreamChoiceBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            upstreamChoiceBox.Location = new Point(34, 378);
-            upstreamChoiceBox.Size = new Size(420, 42);
-            upstreamChoiceBox.Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Regular, GraphicsUnit.Pixel);
-            UpdateUpstreamChoices(UpstreamChoiceIndex(ReadUpstreamChoice()));
-            Controls.Add(upstreamChoiceBox);
-
-            advancedUpstreamButton = new Button();
-            advancedUpstreamButton.Text = "高级设置…";
-            advancedUpstreamButton.Location = new Point(476, 378);
-            advancedUpstreamButton.Size = new Size(150, 42);
-            StyleActionButton(advancedUpstreamButton, Color.White, Navy);
+            UpdateUpstreamChoices(UpstreamChoiceIndex(ReadStrictChoice()));
+            advancedUpstreamButton = ActionButton(upstream,"Clash 端口",334,54,136);
             advancedUpstreamButton.Click += delegate { EditUpstreamAddress(); };
-            Controls.Add(advancedUpstreamButton);
+            applyUpstreamButton = ActionButton(upstream,"应用并重连",518,54,172,true);
+            applyUpstreamButton.Click += async delegate { await ChangeRouteAsync(false,false); };
+            stopButton = ActionButton(upstream,"停止落地",704,54,144);
+            stopButton.Click += async delegate { await ChangeRouteAsync(true,false); };
+            resultLabel = Line(upstream,"切换上游会短暂中断已接入的应用。系统代理保持不变。",21,104,827,30,15);
 
-            applyUpstreamButton = new Button();
-            applyUpstreamButton.Text = "应用全部设置";
-            applyUpstreamButton.Size = new Size(180, 42);
-            applyUpstreamButton.Location = new Point(792, 378);
-            StyleActionButton(applyUpstreamButton, Blue, Color.White);
-            applyUpstreamButton.Click += async delegate { await ApplyIntegratedAsync(); };
-            Controls.Add(applyUpstreamButton);
-
-            Label landingTitle = CreateSectionTitle("常规落地", new Point(32, 438));
-            Controls.Add(landingTitle);
-            landingChoiceBox = new ComboBox();
-            landingChoiceBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            landingChoiceBox.Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Regular, GraphicsUnit.Pixel);
-            landingChoiceBox.Items.Add("原德国出口  ·  192.248.188.234");
-            landingChoiceBox.Items.Add("NAS04  ·  212.121.132.230  ·  SSH");
-            landingChoiceBox.Location = new Point(170, 438);
-            landingChoiceBox.Size = new Size(410, 38);
-            landingChoiceBox.SelectedIndex = ReadLandingChoice() == "nas04" ? 1 : 0;
-            Controls.Add(landingChoiceBox);
-            Label landingHint = new Label { Text = "仅控制 18484 入口，Firefox / Claude 使用 18485", AutoSize = true,
-                ForeColor = Gray, Location = new Point(600, 442), Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Regular, GraphicsUnit.Pixel) };
-            Controls.Add(landingHint);
-
-            Label selectTitle = CreateSectionTitle("选择转发模式", new Point(32, 500));
-            Controls.Add(selectTitle);
-
-            offButton = CreateModeButton(
-                "关闭落地转发",
-                "停止落地服务\r\nClash / Wanda 保持运行",
-                new Point(28, 540)
-            );
-            foreignButton = CreateModeButton(
-                "接入应用的非中国流量",
-                "中国域名/IP 直接访问\r\n其余流量走所选出口",
-                new Point(294, 540)
-            );
-            globalButton = CreateModeButton(
-                "接入应用的公共流量",
-                "本机/局域网保持直连\r\n公共流量走所选出口",
-                new Point(560, 540)
-            );
-            appsButton = CreateModeButton(
-                "仅指定应用",
-                "系统代理不变\r\n单独配置应用",
-                new Point(826, 540)
-            );
-            Controls.Add(offButton);
-            Controls.Add(foreignButton);
-            Controls.Add(globalButton);
-            Controls.Add(appsButton);
-
-            offButton.Click += delegate { ApplyMode("off"); };
-            foreignButton.Click += delegate { ApplyMode("foreign"); };
-            globalButton.Click += delegate { ApplyMode("apps"); };
-            appsButton.Visible = false;
-            offButton.SetBounds(28, 540, 330, 142);
-            foreignButton.SetBounds(374, 540, 330, 142);
-            globalButton.SetBounds(720, 540, 352, 142);
-            appsButton.Click += delegate { ApplyMode("apps"); };
-
-            edgeLandingCheck = new CheckBox();
-            edgeLandingCheck.Text = "Edge 会话接入落地（需要扩展）";
-            edgeLandingCheck.AutoCheck = false;
-            edgeLandingCheck.Size = new Size(390, 32);
-            edgeLandingCheck.Location = new Point(32, 690);
+            Panel apps = CreateCard(new Point(24,426), new Size(872,194));
+            Controls.Add(apps);
+            apps.Controls.Add(CreateSectionTitle("应用接入",new Point(20,12)));
+            Line(apps,HasStrict ? "Firefox / Claude 使用同一入口。出口检测无法确认每个进程的连接。"
+                : "未找到应用隔离安装记录，请检查保护设置。",150,17,695,30).ForeColor = HasStrict ? Gray : Red;
+            edgeLandingCheck = new CheckBox { Text = "Edge 也使用此出口", AutoCheck = false,
+                Location = new Point(24,51), Size = new Size(205,34) };
             edgeLandingCheck.Click += async delegate { await SetEdgePolicyAsync(!edgeLandingCheck.Checked); };
-            Controls.Add(edgeLandingCheck);
-            edgePolicyLabel = new Label();
-            edgePolicyLabel.Size = new Size(640, 32);
-            edgePolicyLabel.Location = new Point(428, 694);
-            edgePolicyLabel.ForeColor = Gray;
-            Controls.Add(edgePolicyLabel);
-            RefreshEdgePolicy();
-            string[] launchNames = { "查看 Claude 本机连接" };
-            string[] launchScripts = { "Test-Claude-Landing.ps1" };
-            for (int i = 0; i < launchNames.Length; i++)
-            {
-                Button action = new Button();
-                action.Text = launchNames[i];
-                action.Size = new Size(220, 40);
-                action.Location = new Point(32 + i * 240, 726);
-                StyleActionButton(action, Blue, Color.White);
-                string scriptName = launchScripts[i];
-                action.Click += async delegate {
-                    action.Enabled = false;
-                    try {
-                        await Task.Run(delegate { RunHiddenChecked("powershell.exe",
-                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(RouterDir, scriptName) + "\""); });
-                        if (scriptName == "Test-Claude-Landing.ps1") {
-                            appConnectionLabel.Text = File.ReadAllText(Path.Combine(RouterDir, "claude-client-check.txt")).Trim() + "  [" + DateTime.Now.ToString("HH:mm:ss") + "]";
-                            appConnectionLabel.ForeColor = Orange;
-                        }
-                    } catch (Exception ex) { MessageBox.Show(ex.Message, "应用接入", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-                    finally { action.Enabled = true; }
-                };
-                Controls.Add(action);
-            }
-            Button edgeTest = new Button();
-            edgeTest.Text = "检查 Edge 出口（IP.SB）";
-            edgeTest.Size = new Size(260, 40);
-            edgeTest.Location = new Point(272, 726);
-            StyleActionButton(edgeTest, Color.White, Navy);
+            apps.Controls.Add(edgeLandingCheck);
+            edgePolicyLabel = Line(apps,"",235,50,613,45,15);
+            Button action = ActionButton(apps,"查看 Claude 本机连接",23,96,245);
+            action.Click += async delegate {
+                action.Enabled = false;
+                try {
+                    await Task.Run(delegate { RunHiddenChecked("powershell.exe",
+                        "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(RouterDir,"Test-Claude-Landing.ps1") + "\""); });
+                    appConnectionLabel.Text = File.ReadAllText(Path.Combine(RouterDir, "claude-client-check.txt")).Trim() + "  " + DateTime.Now.ToString("HH:mm:ss");
+                    appConnectionLabel.ForeColor = Navy;
+                } catch { appConnectionLabel.Text = "本机连接读取失败，请重新检查。"; appConnectionLabel.ForeColor = Red; }
+                finally { action.Enabled = true; }
+            };
+            Button edgeTest = ActionButton(apps,"检查 Edge 出口（IP.SB）",282,96,272);
             edgeTest.Click += async delegate { await CheckEdgeExitAsync(); };
-            Controls.Add(edgeTest);
-            Button diagnose = new Button {Text="导出网络诊断（只读）", Size=new Size(260,40), Location=new Point(552,726)};
-            StyleActionButton(diagnose, Color.White, Navy);
+            Button diagnose = ActionButton(apps,"导出网络诊断",568,96,280);
             diagnose.Click += async delegate {
                 diagnose.Enabled=false;
                 try {
@@ -364,67 +224,19 @@ namespace GermanyProxyManager
                 } catch(Exception ex){MessageBox.Show(ex.Message,"诊断未完成");}
                 finally {diagnose.Enabled=true;}
             };
-            Controls.Add(diagnose);
-
-            appConnectionLabel = new Label();
-            appConnectionLabel.Text = "本机连接检查只读、不发起联网；服务出口检测不访问 Claude、不证明应用已接入。";
-            appConnectionLabel.ForeColor = Gray;
-            appConnectionLabel.Size = new Size(1020, 30);
-            appConnectionLabel.Location = new Point(32, 778);
-            Controls.Add(appConnectionLabel);
-
-            Panel testCard = CreateCard(new Point(28, 818), new Size(1044, 178));
-            Controls.Add(testCard);
-
-            Label testTitle = CreateSectionTitle("两条线路的公网出口", new Point(26, 14));
-            testCard.Controls.Add(testTitle);
-
-            strictResult = CreateStatusLabel("", new Point(26, 55));
-            regularResult = CreateStatusLabel("", new Point(26, 89));
-            testCard.Controls.Add(strictResult);
-            testCard.Controls.Add(regularResult);
-
-            resultLabel = new Label {
-                ForeColor = Gray, Location = new Point(26, 126), Size = new Size(990, 45),
-                Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Regular, GraphicsUnit.Pixel),
-                AutoEllipsis = true
-            };
-            testCard.Controls.Add(resultLabel);
-
-            testButton = new Button();
-            testButton.Text = "检测两路";
-            testButton.Size = new Size(120, 40);
-            testButton.Location = new Point(766, 10);
-            StyleActionButton(testButton, Blue, Color.White);
-            testButton.Click += async delegate { await TestAllExitsAsync(); };
-            testCard.Controls.Add(testButton);
-
-            reconnectButton = new Button();
-            reconnectButton.Text = "重新连接";
-            reconnectButton.Size = new Size(120, 40);
-            reconnectButton.Location = new Point(900, 10);
-            StyleActionButton(reconnectButton, Color.White, Navy);
-            reconnectButton.FlatAppearance.BorderColor = Color.FromArgb(190, 201, 214);
-            reconnectButton.Click += async delegate { await ReconnectAsync(); };
-            testCard.Controls.Add(reconnectButton);
-
-            Label footer = new Label();
-            footer.Text = "× 收进托盘；退出撤销 Edge 接管并停止落地。系统设置不变；Firefox / Claude 断网保护保留。";
-            footer.ForeColor = Gray;
-            footer.AutoSize = true;
-            footer.Location = new Point(32, 1012);
-            Controls.Add(footer);
+            appConnectionLabel = Line(apps,"本机连接检查只读，不访问 Claude。Code 启动的其他程序需单独核对。",21,146,830,45,15);
+            Line(this,"关闭窗口会收进托盘。彻底退出会停止落地并撤销 Edge 接入，保留已有应用隔离规则。",26,638,865,32);
         }
 
         private void RefreshEdgePolicy()
         {
             if (edgePolicyBusy || edgeLandingCheck == null) return;
-            if (ReadMode() == "off") edgeLease.SetEnabled(false);
+            if (!routeBusy && (!EnabledOnDisk() || CoreOwner() == 0)) edgeLease.SetEnabled(false);
             edgeLandingCheck.Checked = edgeLease.Desired;
-            edgeLandingCheck.Enabled = edgeLease.Desired || edgeLease.Accepted;
+            edgeLandingCheck.Enabled = edgeLease.Desired || (!routeBusy && edgeLease.Accepted && ExitVerified());
             bool fresh = edgeVerifiedKey == EdgeRouteKey() && DateTime.UtcNow < edgeExpiry;
-            edgePolicyLabel.Text = fresh ? edgeVerdict : edgeLease.Status;
-            edgePolicyLabel.ForeColor = fresh ? edgeVerdictColor : Orange;
+            edgePolicyLabel.Text = fresh ? edgeVerdict : (!edgeLease.Desired && edgeLease.Accepted && !ExitVerified() ? "未接入，先检测德国出口。" : edgeLease.Status);
+            edgePolicyLabel.ForeColor = fresh ? edgeVerdictColor : (edgeLease.Accepted ? Gray : Orange);
         }
 
         private string edgeVerifiedKey, edgeVerdict;
@@ -434,7 +246,7 @@ namespace GermanyProxyManager
 
         private string EdgeRouteKey()
         {
-            return edgeLandingCheck.Checked + "|" + ReadLandingChoice() + "|" + ReadUpstreamChoice() + "|" + GetSystemProxy();
+            return edgeLandingCheck.Checked + "|" + RouteKey() + "|" + GetSystemProxy();
         }
 
         private async Task CheckEdgeExitAsync()
@@ -443,16 +255,15 @@ namespace GermanyProxyManager
             RefreshEdgePolicy();
             bool wantLanding = EdgeRequested();
             string key = EdgeRouteKey();
-            string landing = ReadLandingChoice();
             edgePolicyBusy = true;
             edgeLandingCheck.Enabled = false;
             edgeVerifiedKey = null;
             edgePolicyLabel.Text = "正在核对 Edge 出口，随后打开 IP.SB 查看地区…";
             try {
                 string ip = await Task.Run(() => EdgeExitProbe.Run());
-                bool matches = MatchesLanding(ip, landing);
+                bool matches = MatchesLanding(ip);
                 edgeVerdict = "Edge 实测 " + ip + (matches == wantLanding
-                    ? (matches ? "，已走所选落地" : "，已离开所选落地")
+                    ? (matches ? "，已走德国出口" : "，已离开德国出口")
                     : "，与开关不符！请保存网页并完整重开 Edge 再测");
                 edgeVerdictColor = matches == wantLanding ? Green : Red;
             } catch (Exception ex) { edgeVerdict = ex.Message; edgeVerdictColor = Red; }
@@ -481,8 +292,8 @@ namespace GermanyProxyManager
                         using (RegistryKey key = hive.OpenSubKey(@"Software\Policies\Microsoft\Edge"))
                             if (key != null && (key.GetValue("ProxySettings") != null || key.GetValue("ProxyMode") != null))
                                 throw new InvalidOperationException("Edge 仍有代理管理策略。先完成旧版迁移；本版本不会覆盖策略。");
-                    if (ReadMode() == "off" || !IsListening(18484))
-                        throw new InvalidOperationException("请先启用落地服务，再请求 Edge 接入。");
+                    if (routeBusy || !ExitVerified())
+                        throw new InvalidOperationException("请先检测并确认德国出口。");
                 }
                 edgeVerifiedKey = null;
                 edgeLease.SetEnabled(enable);
@@ -497,7 +308,7 @@ namespace GermanyProxyManager
                     else if(command!="status")throw new InvalidOperationException("Expected on, off, or status");
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
                         ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
-                        strictExitText=strictSummary.Text, regularExitText=regularSummary.Text
+                        exitText=exitLabel.Text, route=routeLabel.Text
                     });
                 }));
             } catch(Exception ex) {
@@ -512,7 +323,7 @@ namespace GermanyProxyManager
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += delegate { ShowFromTray(); };
 
-            trayStatusItem = new ToolStripMenuItem("当前模式：读取中");
+            trayStatusItem = new ToolStripMenuItem("正在读取线路");
             trayStatusItem.Enabled = false;
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("彻底退出");
@@ -548,6 +359,11 @@ namespace GermanyProxyManager
                 return;
             }
 
+            if (routeBusy && !systemExit) {
+                e.Cancel = true; allowExit = false;
+                MessageBox.Show("操作正在进行，完成后请再退出。", "落地代理配置器");
+                return;
+            }
             if (!CleanupOnExit(!systemExit) && !systemExit) {
                 e.Cancel = true; allowExit = false; return;
             }
@@ -605,35 +421,6 @@ namespace GermanyProxyManager
             return label;
         }
 
-        private Label CreateStatusLabel(string text, Point location)
-        {
-            Label label = new Label();
-            label.Text = text;
-            label.AutoSize = true;
-            label.Location = location;
-            label.ForeColor = Gray;
-            return label;
-        }
-
-        private Button CreateModeButton(string title, string description, Point location)
-        {
-            Button button = new Button();
-            button.Text = title + "\r\n" + description;
-            button.TextAlign = ContentAlignment.MiddleLeft;
-            button.Padding = new Padding(20, 14, 14, 14);
-            button.Location = location;
-            button.Size = new Size(250, 142);
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 1;
-            button.FlatAppearance.BorderColor = Color.FromArgb(205, 214, 224);
-            button.BackColor = Color.White;
-            button.ForeColor = Navy;
-            button.Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Regular, GraphicsUnit.Pixel);
-            button.UseCompatibleTextRendering = true;
-            button.Cursor = Cursors.Hand;
-            return button;
-        }
-
         private void StyleActionButton(Button button, Color background, Color foreground)
         {
             button.FlatStyle = FlatStyle.Flat;
@@ -642,120 +429,6 @@ namespace GermanyProxyManager
             button.BackColor = background;
             button.ForeColor = foreground;
             button.Cursor = Cursors.Hand;
-        }
-
-        private string ReadMode()
-        {
-            try
-            {
-                string mode = File.ReadAllText(ModeFile).Trim().ToLowerInvariant();
-                if (mode == "off" || mode == "foreign" || mode == "global" || mode == "apps")
-                    return mode;
-            }
-            catch { }
-            return "off";
-        }
-
-        private async void ApplyMode(string mode)
-        {
-            if (routeBusy || strictBusy) return;
-            try
-            {
-                Directory.CreateDirectory(RouterDir);
-                string previousMode = ReadMode();
-                InvalidateExits();
-
-                if (mode == "off")
-                {
-                    edgeLease.SetEnabled(false);
-                    RunCleanup();
-                    resultLabel.ForeColor = Green;
-                    resultLabel.Text = "全部落地已停止；Firefox / Claude 保持网络限制，不回退其他出口。";
-                }
-                else
-                {
-                    File.WriteAllText(ModeFile, mode);
-                    if (previousMode == "foreign" || previousMode == "global" || previousMode == "apps")
-                        RunRestart();
-                    else
-                        RunStart();
-                    resultLabel.ForeColor = Orange;
-                    resultLabel.Text = mode == "apps"
-                        ? "仅管理本软件的落地服务；Edge 通过下方会话开关接入。"
-                        : "正在通过所选上游验证落地出口……";
-                }
-                if (mode != "off") await ApplyIntegratedAsync();
-                RefreshStatus();
-                RefreshStrictPanel();
-            }
-            catch (Exception ex)
-            {
-                resultLabel.ForeColor = Red;
-                resultLabel.Text = "切换失败：" + ex.Message;
-            }
-        }
-
-        private async Task ReconnectAsync()
-        {
-            if (ReadMode() == "off")
-            {
-                resultLabel.ForeColor = Gray;
-                resultLabel.Text = "落地转发当前已关闭，无需重新连接。";
-                return;
-            }
-            await ApplyIntegratedAsync();
-        }
-
-        private async Task ApplyRouteAsync(string script, string arguments)
-        {
-            if (routeBusy) return;
-            routeBusy = true;
-            InvalidateExits();
-            SetRouteControls(false);
-            resultLabel.ForeColor = Orange;
-            resultLabel.Text = "正在应用并检测所选链路……";
-            try
-            {
-                await Task.Run(delegate { RunHiddenChecked("powershell.exe",
-                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + script + "\" " + arguments); });
-                if (ReadMode() == "off") resultLabel.Text = "选择已保存；启用转发模式后连接。";
-                else await MeasureExitsAsync();
-            }
-            catch (Exception ex)
-            {
-                resultLabel.ForeColor = Red;
-                resultLabel.Text = ex.Message;
-            }
-            finally
-            {
-                routeBusy = false;
-                SetRouteControls(true);
-                stagedClashEndpoint = ReadClashEndpoint();
-                UpdateUpstreamChoices(UpstreamChoiceIndex(ReadUpstreamChoice()));
-                landingChoiceBox.SelectedIndex = ReadLandingChoice() == "nas04" ? 1 : 0;
-                RefreshStatus();
-            }
-        }
-
-        private void SetRouteControls(bool enabled)
-        {
-            foreach (Control control in new Control[] {applyUpstreamButton,
-                advancedUpstreamButton, upstreamChoiceBox, landingChoiceBox,
-                offButton, foreignButton, globalButton, appsButton, reconnectButton,
-                testButton, refreshStatusButton}) control.Enabled = enabled;
-        }
-
-        private static string ReadLandingChoice()
-        {
-            try { if (File.ReadAllText(LandingChoiceFile).Trim() == "nas04") return "nas04"; }
-            catch { }
-            return "germany";
-        }
-
-        private static bool MatchesLanding(string ip, string choice)
-        {
-            return choice == "nas04" ? ip == "212.121.132.230"
-                : ip == "192.248.188.234" || ip == "2a05:f480:1800:2d04:5400:5ff:fe92:1848";
         }
 
         private static int UpstreamChoiceIndex(string choice)
@@ -780,7 +453,7 @@ namespace GermanyProxyManager
 
         private void EditUpstreamAddress()
         {
-            if (routeBusy || strictBusy) return;
+            if (routeBusy) return;
             using (Form dialog = new Form())
             {
                 dialog.Text = "上游代理 · 高级设置";
@@ -793,14 +466,14 @@ namespace GermanyProxyManager
                 TextBox endpoint = new TextBox { Text = stagedClashEndpoint, Location = new Point(24, 56), Size = new Size(568, 32) };
                 dialog.Controls.Add(endpoint);
                 dialog.Controls.Add(new Label { Text = "Wanda：127.0.0.1:7892（当前版本固定接口）", AutoSize = true, Location = new Point(24, 102), ForeColor = Gray });
-                dialog.Controls.Add(new Label { Text = "确定仅暂存地址；返回主界面点“应用全部设置”才会生效。", AutoSize = true, Location = new Point(24, 145), ForeColor = Gray });
+                dialog.Controls.Add(new Label { Text = "确定后请选 Clash，点击开启或重连才会生效。", AutoSize = true, Location = new Point(24, 145), ForeColor = Gray });
                 Button accept = new Button { Text = "确定", Location = new Point(370, 194), Size = new Size(104, 38) };
                 Button cancel = new Button { Text = "取消", Location = new Point(488, 194), Size = new Size(104, 38), DialogResult = DialogResult.Cancel };
                 accept.Click += delegate {
                     try {
                         string value = NormalizeEndpoint(endpoint.Text);
                         int port = ParseEndpointPort(value);
-                        if (!value.StartsWith("127.0.0.1:", StringComparison.Ordinal) || new[] {18484,18485,18583,18584,19090}.Contains(port))
+                        if (!value.StartsWith("127.0.0.1:", StringComparison.Ordinal) || port == 18485)
                             throw new InvalidOperationException("请填写本机上游接口 127.0.0.1:端口，不能使用落地自身端口。");
                         int selection = upstreamChoiceBox.SelectedIndex;
                         stagedClashEndpoint = value;
@@ -828,86 +501,14 @@ namespace GermanyProxyManager
             return parts[0] + ":" + port;
         }
 
-        private void RefreshStatus()
-        {
-            RefreshEdgePolicy();
-            string mode = ReadMode();
-            string upstreamChoice = ReadUpstreamChoice();
-            bool upstreamListening = upstreamChoice == "wanda"
-                    ? IsListening(7892)
-                    : IsListening(ParseEndpointPort(ReadClashEndpoint()));
-            string upstream = upstreamChoice == "wanda" ? "Wanda 7892" : "Clash " + ReadClashEndpoint();
-            bool supervisionMissing = mode != "off" &&
-                (DateTime.Now - File.GetLastWriteTime(Path.Combine(RouterDir, "supervisor-heartbeat.txt"))).TotalSeconds > 90;
-            wandaStatus.Text = "常规上游  " + upstream + (upstreamListening ? "  ·  正在监听" : "  ·  未连接")
-                + (supervisionMissing ? "  ·  常规线路监控失联" : "");
-            wandaStatus.ForeColor = upstreamListening && !supervisionMissing ? Navy : Orange;
-            RenderExits();
-
-            modeValue.Text = "当前模式：" + ModeDisplay(mode);
-            if (trayStatusItem != null)
-                trayStatusItem.Text = "当前模式：" + ModeDisplay(mode);
-            if (trayIcon != null)
-                trayIcon.Text = "落地代理配置器 - " + ModeDisplay(mode);
-            string proxy = GetSystemProxy();
-            systemProxyValue.Text = "系统代理：" + (string.IsNullOrEmpty(proxy) ? "未启用" : proxy);
-            systemProxyValue.ForeColor = Gray;
-            if (mode == "apps" && proxy.Contains(":18484")) {
-                systemProxyValue.Text = "冲突：系统也走落地，影响其他应用";
-                systemProxyValue.ForeColor = Red;
-            }
-
-            HighlightMode(offButton, mode == "off");
-            HighlightMode(foreignButton, mode == "foreign");
-            HighlightMode(globalButton, mode == "global" || mode == "apps");
-            HighlightMode(appsButton, mode == "apps");
-            // Preserve the user's staged endpoint until Apply; timer refresh must not discard edits.
-
-        }
-
         private static string ReadClashEndpoint()
         {
-            try
-            {
-                string value = File.ReadAllText(ClashEndpointFile).Trim();
-                string endpoint = NormalizeEndpoint(value);
-                if (IsListening(ParseEndpointPort(endpoint))) return endpoint;
-                foreach (string candidate in new[] { "127.0.0.1:7890", "127.0.0.1:7980", "127.0.0.1:7897", "127.0.0.1:7891" })
-                    if (IsListening(ParseEndpointPort(candidate))) return candidate;
-                return endpoint;
-            }
-            catch
-            {
-                foreach (string candidate in new[] { "127.0.0.1:7890", "127.0.0.1:7980", "127.0.0.1:7897", "127.0.0.1:7891" })
-                    if (IsListening(ParseEndpointPort(candidate))) return candidate;
-                return "127.0.0.1:7890";
-            }
-        }
-
-        private static string ReadUpstreamChoice()
-        {
-            try
-            {
-                string value = File.ReadAllText(UpstreamChoiceFile).Trim().ToLowerInvariant();
-                if (value == "clash" || value == "wanda") return value;
-            }
-            catch { }
-            return "clash";
-        }
-
-        private void HighlightMode(Button button, bool selected)
-        {
-            button.BackColor = selected ? PaleBlue : Color.White;
-            button.FlatAppearance.BorderColor = selected ? Blue : Color.FromArgb(205, 214, 224);
-            button.FlatAppearance.BorderSize = selected ? 2 : 1;
-        }
-
-        private static string ModeDisplay(string mode)
-        {
-            if (mode == "foreign") return "接入应用的非中国流量";
-            if (mode == "global") return "接入应用的公共流量";
-            if (mode == "apps") return "接入应用的公共流量";
-            return "关闭落地转发";
+            try {
+                string endpoint = NormalizeEndpoint(File.ReadAllText(ClashEndpointFile));
+                if (endpoint.StartsWith("127.0.0.1:",StringComparison.Ordinal) && ParseEndpointPort(endpoint) != 18485)
+                    return endpoint;
+            } catch { }
+            return "127.0.0.1:7890";
         }
 
         private static int ParseEndpointPort(string endpoint)
@@ -953,45 +554,10 @@ namespace GermanyProxyManager
             }
         }
 
-        private static void RunCleanup(bool stopStrict = true)
+        private static void RunCleanup()
         {
-            RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + CleanupScript + "\"");
-            if (stopStrict && File.Exists(Path.Combine(StrictDir, "Set-StrictUpstream.ps1")))
+            if (EnabledOnDisk() || CoreOwner() != 0)
                 RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(StrictDir, "Set-StrictUpstream.ps1") + "\" -Stop");
-        }
-
-        private static void RunRestart()
-        {
-            RunHidden(
-                "powershell.exe",
-                "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + RestartScript + "\" -ReloadConfig"
-            );
-        }
-
-        private static void RunTask(string taskName)
-        {
-            RunHidden("schtasks.exe", "/Run /TN \"" + taskName + "\"");
-        }
-
-        private static void RunStart()
-        {
-            RunHidden("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + StartScript + "\"");
-        }
-
-        private static void EndTask(string taskName)
-        {
-            RunHidden("schtasks.exe", "/End /TN \"" + taskName + "\"");
-        }
-
-        private static void RunHidden(string file, string arguments)
-        {
-            ProcessStartInfo info = new ProcessStartInfo();
-            info.FileName = file;
-            info.Arguments = arguments;
-            info.UseShellExecute = false;
-            info.CreateNoWindow = true;
-            Process process = Process.Start(info);
-            process.WaitForExit(5000);
         }
 
         private static void RunHiddenChecked(string file, string arguments, int timeoutMs = 90000)

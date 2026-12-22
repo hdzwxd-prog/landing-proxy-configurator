@@ -78,13 +78,13 @@ async function run(hardened,proxyPort) {
 }
 const report={};
 try {
-  if(!policyMode)report.control=await run(false,18484);
-  report.protected=await run(true,18484);
+  if(!policyMode)report.control=await run(false,18485);
+  report.protected=await run(true,18485);
   if(!policyMode)report.unreachable=await run(true,9);
   if(!policyMode)assert(report.control.stunPackets>0,'Local STUN control did not run');
   assert(report.protected.stunPackets===0,'WebRTC bypassed proxy');
   assert(report.protected.candidates.length===0,'WebRTC exposed a candidate');
-  assert(['212.121.132.230','192.248.188.234'].includes(report.protected.ip),'Unexpected landing exit');
+  assert(['192.248.188.234','2a05:f480:1800:2d04:5400:5ff:fe92:1848'].includes(report.protected.ip),'Unexpected landing exit');
   if(!policyMode)assert(report.unreachable.networkError==='net::ERR_PROXY_CONNECTION_FAILED','Browser fell back or negative check inconclusive');
   report.passed=true;
 } finally {

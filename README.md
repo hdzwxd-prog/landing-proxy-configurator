@@ -1,34 +1,13 @@
-﻿# 落地代理配置器 0.2
+﻿# 落地代理配置器 0.4
 
-本软件只管理独立落地服务，不写 Windows 系统代理，不控制 Clash/Wanda 的进程、订阅、节点或系统代理开关。
-不开本软件时，普通网络由 Windows 和你自行启动的上游客户端管理。
+本机只有一个应用入口，地址为 127.0.0.1:18485。经所选上游连接德国法兰克福 Vultr 服务器。
+订阅和节点由 Clash 或 Wanda 管理。配置器不写系统代理，不改动 Codex 的网络设置。
 
-## 当前边界
-
-| 对象 | 谁管理 | 退出/故障行为 |
-|---|---|---|
-| 系统代理、Codex、普通应用 | Windows / 用户的 Clash 或 Wanda | 本软件不修改，不恢复旧快照 |
-| 独立常规落地入口 18484 | 本软件 | 服务停止后不可用 |
-| Edge 可选落地 | Edge 会话扩展 + 配置器的本机连接 | 退出/连接断开撤销扩展自己的代理覆盖；不设置普通上游 |
-| Firefox / Claude 德国入口 18485 | 德国专用核心 + 已安装应用隔离 | 入口不可用则受保护程序断网；不因 Edge 退出而解锁 |
-
-所有流量规则仅作用于明确接入本软件的应用，不再提供修改系统代理的“全局模式”。
-选择 Clash/Wanda 是选择第一跳接口；订阅、节点仍在它们自己的客户端内选择。
-常规落地可选德国或 NAS04；Firefox / Claude 始终固定德国，不跟随常规出口切到 NAS04。
-
-## 日常使用
-
-1. 自己打开需要的 Clash 或 Wanda，选好节点。
-2. 启动桌面唯一入口“落地代理配置器.exe”。选择上游，再启用需要的落地流量模式并应用设置。
-3. Firefox / Claude 使用已有德国专用代理和系统隔离；本软件不代为启动 Claude。
-4. Edge 保留可选接入，但 0.2 使用新的会话扩展，不再写永久代理策略。
-   **扩展真实浏览器验收尚未完成；未安装/未确认连接时不能视为 Edge 已接入。**
-   一次性安装步骤见 [Edge 接入说明](edge-extension/README.md)。
-5. × 收进托盘；彻底退出停止本软件的服务。Edge 撤销接管，Firefox / Claude 保留断网保护。
-
-“已写入”“端口监听”“服务出口通过”“浏览器已接受设置”“浏览器出口通过”是不同证据。
-任何一个都不能单独证明所有应用请求均已保护。新版本启动默认不请求 Edge 接入。
-既有 TCP 连接不能无缝迁移；浏览器完全冻结时事件处理可能延迟。
+1. 在 Clash 或 Wanda 中选好节点，在配置器中选择对应的上游，点击「开启落地」或「应用并重连」。
+2. 「检测出口」通过当前入口查询公网 IP。超过一分钟的结果会标记为历史记录。检测不访问 Claude。
+3. Firefox 和 Claude 使用各自已有的应用配置。「查看 Claude 本机连接」只读取当前 TCP 连接，无法追溯登录时的地址。
+4. Edge 默认不接入。需要时勾选开关并在 Edge 实测。只有确认使用同一入口的[会话扩展](edge-extension/README.md)才能开启。
+5. 关闭窗口会收进托盘。停止或彻底退出会停止服务并撤销 Edge 接入，保留已安装的应用隔离规则。
 
 Claude Code 的现有原生引擎路径有独立规则；任意终端/Python/Node 子进程及未来新路径不在全部覆盖声明内。
 保护范围和无账号验收见 [strict/README.md](strict/README.md)。
@@ -60,7 +39,6 @@ Claude Code 的现有原生引擎路径有独立规则；任意终端/Python/Nod
 - `node --test tests/test_edge_session.mjs`
 - `python tests/test_native_host.py`
 - `python tests/test_no_system_proxy_writes.py`
-- `python tests/test_integrated_route.py`
 - `python tests/test_strict_config.py`
 - `powershell -File tests/test_edge_policy.ps1`（隔离测试注册表项）
 - `powershell -File tests/test_diagnosis.ps1`
@@ -76,4 +54,4 @@ Claude Code 的现有原生引擎路径有独立规则；任意终端/Python/Nod
 `bin/EdgeProbeCli.exe` 打开日常 Edge 中的检测页，读取浏览器实际请求得到的出口，然后跳转 IP.SB；不更改代理，不访问 Claude。
 
 2026-11-06 的无账号真实 Edge 开关/通信桥崩溃/GUI 崩溃测试已通过，见事故复盘。
-日常 Edge 扩展仍未安装；用户不接受手动安装，当前不接管其普通网络，不宣称该项完整交付。
+历史测试只覆盖当时版本。升级后需等待 Edge 加载对应扩展并重新实测。

@@ -56,10 +56,11 @@ namespace GermanyProxyManager {
                         current.EndWaitForConnection(pending);
                         using(var reader = new StreamReader(current))
                         using(var writer = new StreamWriter(current) {AutoFlush = true}) {
+                            bool compatible = false;
                             var read = reader.ReadLineAsync();
                             while (!ended.WaitOne(0) && current.IsConnected) {
                                 bool want; int seq;
-                                lock(gate) { want = desired; seq = version; }
+                                lock(gate) { want = desired && compatible; seq = version; }
                                 writer.WriteLine("{\"protocol\":1,\"enabled\":" +
                                     (want ? "true" : "false") + ",\"version\":" + seq + "}");
                                 if (read.Wait(500)) {
@@ -70,8 +71,9 @@ namespace GermanyProxyManager {
                                     lock(gate) {
                                         // Ignore responses to an older requested setting.
                                         if (ack.version == version) {
-                                            ackVersion = ack.version; applied = ack.applied;
-                                            error = ack.error ?? ""; ackTime = DateTime.UtcNow;
+                                            compatible = ack.proxyPort == 18485;
+                                            ackVersion = compatible ? ack.version : -1; applied = ack.applied;
+                                            error = compatible ? (ack.error ?? "") : "请等待 Edge 更新扩展，暂未接入"; ackTime = DateTime.UtcNow;
                                         }
                                     }
                                     read = reader.ReadLineAsync();
@@ -86,6 +88,7 @@ namespace GermanyProxyManager {
         }
         internal sealed class Acknowledgement {
             public int version {get;set;}
+            public int proxyPort {get;set;}
             public bool applied {get;set;}
             public string error {get;set;}
         }

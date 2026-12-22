@@ -34,71 +34,52 @@ namespace GermanyProxyManager
             }
         }
 
-        private ExitMeasurement strictExit, regularExit;
-        private bool testingStrict, testingRegular;
+        private ExitMeasurement measurement;
+        private bool testing;
 
-        private string RouteKey(bool strict)
+        private static int CoreOwner()
         {
-            string upstream = strict ? ReadStrictChoice() : ReadUpstreamChoice();
-            string landing = strict ? "germany" : ReadLandingChoice();
-            return ReadMode() + "|" + landing + "|" + upstream + "|" +
-                (upstream == "clash" ? ReadClashEndpoint() : "");
+            return ListenerOwner(18485, Path.Combine(StrictDir,"strict-germany-core.exe"));
         }
 
-        private void InvalidateExits()
+        private static string RouteKey()
         {
-            strictExit = regularExit = null;
-            RenderExits();
+            return CoreOwner() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint();
+        }
+
+        private static bool MatchesLanding(string ip)
+        {
+            IPAddress parsed;
+            return IPAddress.TryParse(ip, out parsed) && (parsed.ToString() == "192.248.188.234" ||
+                parsed.Equals(IPAddress.Parse("2a05:f480:1800:2d04:5400:5ff:fe92:1848")));
+        }
+
+        private bool ExitVerified()
+        {
+            return measurement != null && measurement.Fresh && measurement.Route == RouteKey() &&
+                EnabledOnDisk() && CoreOwner() > 0 && MatchesLanding(measurement.Address);
         }
 
         private async void RefreshIfStale()
         {
-            RenderExits();
-            if (strictExit == null || regularExit == null || !strictExit.Fresh || !regularExit.Fresh)
-                await TestAllExitsAsync();
+            RefreshStatus();
+            if (measurement == null || !measurement.Fresh) await TestExitAsync();
         }
 
-        private async Task TestAllExitsAsync()
+        private async Task TestExitAsync()
         {
-            if (routeBusy || strictBusy || allowExit) return;
-            routeBusy = true;
-            SetRouteControls(false);
-            try { await MeasureExitsAsync(); }
-            finally {
-                routeBusy = false;
-                SetRouteControls(true);
-                RefreshStatus();
-                RefreshStrictPanel();
-            }
-        }
-
-        private async Task MeasureExitsAsync()
-        {
-            resultLabel.ForeColor = Gray;
-            resultLabel.Text = "检测仅查询两个入口的公网 IP。应用是否接入，请查看本机连接或浏览器实测。";
-            await Task.WhenAll(MeasureExitAsync(true), MeasureExitAsync(false));
-        }
-
-        private async Task MeasureExitAsync(bool strict)
-        {
-            string route = RouteKey(strict);
-            if (strict) { testingStrict = true; strictExit = null; }
-            else { testingRegular = true; regularExit = null; }
-            RenderExits();
+            if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
+            string route = RouteKey();
+            testing = true;
+            measurement = null;
+            RefreshStatus();
             try {
-                if (ReadMode() == "off" || (strict && !HasStrict)) return;
-                int port = strict ? 18485 : 18484;
-                string program = strict ? Path.Combine(StrictDir, "strict-germany-core.exe")
-                                        : Path.Combine(RouterDir, "landing-router-core.exe");
-                ExitMeasurement result = await Task.Run(() => CheckExit(port, program, route));
-                if (route != RouteKey(strict)) return;
-                if (strict) strictExit = result;
-                else regularExit = result;
-            }
+                var result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route));
+                if (route == RouteKey() && !routeBusy) measurement = result;
+            } catch { measurement = new ExitMeasurement(route,null,"检测失败，请重试"); }
             finally {
-                if (strict) testingStrict = false;
-                else testingRegular = false;
-                RenderExits();
+                testing = false;
+                if (!IsDisposed) RefreshStatus();
             }
         }
 
@@ -116,7 +97,7 @@ namespace GermanyProxyManager
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.3";
+                    request.UserAgent = "LandingProxyConfigurator/0.4";
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
                         IPAddress ip;
@@ -165,41 +146,29 @@ namespace GermanyProxyManager
             return 0;
         }
 
-        private void RenderExits()
+        private void RenderExit(int owner)
         {
-            bool off = ReadMode() == "off";
-            bool strictReady = HasStrict && IsListening(18485);
-            bool regularReady = IsListening(18484);
-            if (off || !strictReady || (strictExit != null && strictExit.Route != RouteKey(true))) strictExit = null;
-            if (off || !regularReady || (regularExit != null && regularExit.Route != RouteKey(false))) regularExit = null;
-            RenderExit(strictSummary, strictResult, "Firefox / Claude 专用  18485", "germany",
-                       strictExit, off, strictReady, testingStrict);
-            RenderExit(regularSummary, regularResult, "常规落地  18484", ReadLandingChoice(),
-                       regularExit, off, regularReady, testingRegular);
-        }
-
-        private void RenderExit(Label summary, Label detail, string name, string choice,
-                                ExitMeasurement test, bool off, bool ready, bool checking)
-        {
-            string text = name + "  ·  " + (choice == "nas04" ? "NAS04" : "德国") + "    ";
+            if (measurement != null && measurement.Route != RouteKey()) measurement = null;
             Color color = Gray;
-            if (off) text += "已关闭";
-            else if (!ready) { text += "入口未就绪"; color = Red; }
-            else if (checking) { text += "检测中…"; color = Blue; }
-            else if (test == null) { text += "待检测"; color = Orange; }
+            string text;
+            if (routeBusy) text = "正在更新线路…";
+            else if (!EnabledOnDisk()) {
+                text = owner == 0 ? "落地已停止" : "入口仍在运行，请检查服务状态";
+                if (owner != 0) color = Red;
+            } else if (owner == 0) { text = "德国入口不可用或进程无法核实"; color = Red; }
+            else if (testing) text = "正在检测公网出口…";
+            else if (measurement == null) { text = "入口已启动，出口待检测"; color = Orange; }
             else {
-                bool matches = test.Address != null && MatchesLanding(test.Address, choice);
-                if (test.Error != null) text += test.Error;
-                else text += "实测 " + test.Address + (matches ? "  匹配" : "  出口不符");
-                text += "    " + test.CheckedAt.ToString(test.CheckedAt.Date == DateTime.Today ? "HH:mm:ss" : "MM-dd HH:mm");
-                color = matches ? Green : Red;
-                if (!test.Fresh) {
-                    text += "  已过期";
-                    if (matches) color = Orange;
-                }
+                string time = "    " + measurement.CheckedAt.ToString("HH:mm:ss");
+                if (measurement.Error != null) { text = measurement.Error + time; color = Red; }
+                else if (!MatchesLanding(measurement.Address)) {
+                    text = "不匹配    " + measurement.Address + time; color = Red;
+                } else if (!measurement.Fresh) {
+                    text = "上次实测    " + measurement.Address + time + "    请重测"; color = Gray;
+                } else { text = "实测    " + measurement.Address + "    匹配" + time; color = Green; }
             }
-            summary.Text = detail.Text = text;
-            summary.ForeColor = detail.ForeColor = color;
+            exitLabel.Text = text;
+            exitLabel.ForeColor = color;
         }
     }
 }

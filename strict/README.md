@@ -1,6 +1,6 @@
 ﻿# 独立德国严格入口（分阶段部署，Code 完整验收未完成）
 
-这组工具用于 Firefox 和 Claude 的固定德国出口，与可切换的通用 18484 入口分开。
+这组工具用于 Firefox 和 Claude 的固定德国出口，本机只保留一个入口。
 18485 仅有 MATCH,Germany-VLESS，没有 DIRECT、NAS04、可变出口组或控制接口。
 第一跳是明确选择的本机 HTTP/mixed 端口，没有自动选路。
 

@@ -48,31 +48,31 @@ export class LeaseController {
           if (!["controllable_by_this_extension", "controlled_by_this_extension"].includes(current.levelOfControl))
             throw new Error("Edge 代理被策略或其他扩展控制");
           if (!current.value || current.value.mode !== "fixed_servers" ||
-              current.value.rules?.singleProxy?.port !== 18484 ||
+              current.value.rules?.singleProxy?.port !== 18485 ||
               current.levelOfControl !== "controlled_by_this_extension") {
             await this.call(this.api.privacy.network.webRTCIPHandlingPolicy, "set",
               {scope: "regular", value: "disable_non_proxied_udp"});
             await this.call(this.api.proxy.settings, "set", {scope: "regular",
               value: {mode: "fixed_servers", rules: {
-                singleProxy: {scheme: "http", host: "127.0.0.1", port: 18484},
+                singleProxy: {scheme: "http", host: "127.0.0.1", port: 18485},
                 bypassList: ["<-loopback>"]
               }}});
           }
           const after = await this.call(this.api.proxy.settings, "get", {incognito: false});
           if (after.levelOfControl !== "controlled_by_this_extension" ||
               after.value?.rules?.singleProxy?.host !== "127.0.0.1" ||
-              after.value?.rules?.singleProxy?.port !== 18484)
+              after.value?.rules?.singleProxy?.port !== 18485)
             throw new Error("Edge 未接受本扩展代理设置");
         } else if (this.applied !== false) {
           await this.clear();
         }
         if (epoch !== this.epoch) return; // queued reset clears any interrupted apply
         this.applied = message.enabled;
-        this.reply({version: message.version, applied: message.enabled, error: ""});
+        this.reply({proxyPort: 18485, version: message.version, applied: message.enabled, error: ""});
       } catch (e) {
         // An enabled route with a conflict is NOT reported as successfully protected.
         try { await this.clear(); } catch (cleanupError) { e = new Error(e.message + "; " + cleanupError.message); }
-        this.reply({version: message.version, applied: false, error: e.message});
+        this.reply({proxyPort: 18485, version: message.version, applied: false, error: e.message});
       }
     });
   }

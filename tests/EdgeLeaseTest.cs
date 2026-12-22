@@ -13,9 +13,13 @@ class EdgeLeaseTest {
             var reader=new StreamReader(client);
             var writer=new StreamWriter(client){AutoFlush=true};
             Assert(reader.ReadLine().Contains("\"enabled\":false"),"Fresh session must be disabled");
+            writer.WriteLine("{\"version\":0,\"applied\":false}");
+            Assert(reader.ReadLine().Contains("\"enabled\":false") && !server.Accepted,"Refuse incompatible extension");
             server.SetEnabled(true);
-            string line;do{line=reader.ReadLine();}while(!line.Contains("\"enabled\":true"));
-            writer.WriteLine("{\"version\":1,\"applied\":true,\"error\":\"\"}");
+            Assert(reader.ReadLine().Contains("\"enabled\":false"),"Never send enabled to incompatible client");
+            writer.WriteLine("{\"proxyPort\":18485,\"version\":1,\"applied\":false}");
+            Assert(reader.ReadLine().Contains("\"enabled\":true"),"Compatible extension must be enabled");
+            writer.WriteLine("{\"proxyPort\":18485,\"version\":1,\"applied\":true,\"error\":\"\"}");
             for(int i=0;i<30&&!server.Accepted;i++)Thread.Sleep(100);
             Assert(server.Accepted,"Browser ACK must reach server");
             server.SetEnabled(false);

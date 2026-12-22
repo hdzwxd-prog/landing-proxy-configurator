@@ -20,7 +20,7 @@ foreach($entry in $entries) {
     $link=$shell.CreateShortcut($target)
     $link.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $link.Arguments='-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+(Join-Path $runtime $entry.script)+'"'
-    $link.WorkingDirectory=$runtime;$link.IconLocation=$entry.icon;$link.Description='固定走落地入口 18484；落地不可用时连接失败。';$link.Save()
+    $link.WorkingDirectory=$runtime;$link.IconLocation=$entry.icon;$link.Description='固定走落地入口 18485；落地不可用时连接失败。';$link.Save()
 }
 # Retain old entry points, but correct their meaning to the desktop client.
 foreach($entry in @(@{alias='Claude-落地代理';script='Start-Claude-Landing.ps1'},@{alias='Claude-Code-落地代理';script='Start-Claude-Code-Landing.ps1'})) {
