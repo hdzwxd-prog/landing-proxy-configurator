@@ -62,8 +62,6 @@ namespace GermanyProxyManager
     {
         private static readonly string RouterDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter");
         private static readonly string ModeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\mode.txt");
-        private static readonly string RouteHealthFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\route-health.txt");
-        private static readonly string UpstreamHealthFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\upstream-health.txt");
         private static readonly string UpstreamChoiceFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\upstream-choice.txt");
         private static readonly string ClashEndpointFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".ssh\GermanyRouter\clash-upstream.txt");
         private const string RouterTask = "Germany Rule Router 18484";
@@ -86,8 +84,10 @@ namespace GermanyProxyManager
         private Label modeValue;
         private Label systemProxyValue;
         private Label wandaStatus;
-        private Label tunnelStatus;
-        private Label routerStatus;
+        private Label strictSummary;
+        private Label regularSummary;
+        private Label strictResult;
+        private Label regularResult;
         private Label resultLabel;
         private Label appConnectionLabel;
         private CheckBox edgeLandingCheck;
@@ -105,9 +105,6 @@ namespace GermanyProxyManager
         private ComboBox upstreamChoiceBox;
         private Button applyUpstreamButton;
         private ComboBox landingChoiceBox;
-        private DateTime lastExitTestAt;
-        private string lastExitChoice;
-        private string lastTestRoute;
         private bool routeBusy;
         private Timer statusTimer;
         private NotifyIcon trayIcon;
@@ -117,12 +114,11 @@ namespace GermanyProxyManager
         private readonly EdgeSessionLease edgeLease = new EdgeSessionLease();
         private EdgeSessionControl edgeControl;
         private bool trayNoticeShown;
-        private bool hasExitTest;
-        private bool lastExitMatches;
+        private bool startInTray;
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.2";
+            Text = "落地代理配置器 · 0.3";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(1100, Math.Min(1040, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -135,7 +131,13 @@ namespace GermanyProxyManager
             BuildStrictPanel();
             BuildTray();
             RefreshStatus();
-            Shown += delegate { edgeControl = new EdgeSessionControl(HandleEdgeControl); };
+            startInTray = Environment.GetCommandLineArgs().Any(
+                value => string.Equals(value, "--tray", StringComparison.OrdinalIgnoreCase));
+            HandleCreated += async delegate {
+                if (edgeControl != null) return;
+                edgeControl = new EdgeSessionControl(HandleEdgeControl);
+                await TestAllExitsAsync();
+            };
 
             FormClosing += HandleFormClosing;
             Resize += delegate
@@ -148,12 +150,18 @@ namespace GermanyProxyManager
             statusTimer.Interval = 2000;
             statusTimer.Tick += delegate { RefreshStatus(); RefreshStrictPanel(); };
             statusTimer.Start();
+        }
 
-            if (Environment.GetCommandLineArgs().Any(
-                value => string.Equals(value, "--tray", StringComparison.OrdinalIgnoreCase)))
+        protected override void SetVisibleCore(bool value)
+        {
+            if (startInTray && value)
             {
-                Shown += delegate { BeginInvoke(new Action(HideToTray)); };
+                startInTray = false;
+                if (!IsHandleCreated) CreateHandle();
+                base.SetVisibleCore(false);
+                return;
             }
+            base.SetVisibleCore(value);
         }
 
         private void BuildUi()
@@ -173,7 +181,7 @@ namespace GermanyProxyManager
             header.Controls.Add(title);
 
             Label subtitle = new Label();
-            subtitle.Text = "订阅和节点在 Clash / Wanda 内选择；这里选择独立的落地出口";
+            subtitle.Text = "Firefox / Claude 使用固定德国线路。下方“常规落地”只控制接入 18484 的应用。";
             subtitle.ForeColor = Color.FromArgb(194, 211, 232);
             subtitle.AutoSize = true;
             subtitle.Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -183,7 +191,7 @@ namespace GermanyProxyManager
             Panel statusCard = CreateCard(new Point(28, 134), new Size(1044, 154));
             Controls.Add(statusCard);
 
-            Label statusTitle = CreateSectionTitle("运行状态", new Point(26, 17));
+            Label statusTitle = CreateSectionTitle("线路状态", new Point(26, 17));
             statusCard.Controls.Add(statusTitle);
 
             refreshStatusButton = new Button();
@@ -195,16 +203,12 @@ namespace GermanyProxyManager
             refreshStatusButton.Click += async delegate { await TestAllExitsAsync(); };
             statusCard.Controls.Add(refreshStatusButton);
 
-            wandaStatus = CreateStatusLabel("● Clash 接口 读取中", new Point(26, 55));
-            tunnelStatus = CreateStatusLabel("● 落地出口", new Point(26, 84));
-            routerStatus = CreateStatusLabel("● 分流入口 18484", new Point(715, 84));
-            wandaStatus.AutoSize = false;
-            wandaStatus.Size = new Size(850, 28);
-            tunnelStatus.AutoSize = false;
-            tunnelStatus.Size = new Size(680, 28);
+            wandaStatus = CreateStatusLabel("", new Point(186, 19));
+            strictSummary = CreateStatusLabel("", new Point(26, 53));
+            regularSummary = CreateStatusLabel("", new Point(26, 83));
             statusCard.Controls.Add(wandaStatus);
-            statusCard.Controls.Add(tunnelStatus);
-            statusCard.Controls.Add(routerStatus);
+            statusCard.Controls.Add(strictSummary);
+            statusCard.Controls.Add(regularSummary);
 
             modeValue = new Label();
             modeValue.AutoSize = true;
@@ -265,7 +269,7 @@ namespace GermanyProxyManager
             landingChoiceBox.Size = new Size(410, 38);
             landingChoiceBox.SelectedIndex = ReadLandingChoice() == "nas04" ? 1 : 0;
             Controls.Add(landingChoiceBox);
-            Label landingHint = new Label { Text = "Firefox / Claude 固定德国，见下方应用规则", AutoSize = true,
+            Label landingHint = new Label { Text = "仅控制 18484 入口，Firefox / Claude 使用 18485", AutoSize = true,
                 ForeColor = Gray, Location = new Point(600, 442), Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Regular, GraphicsUnit.Pixel) };
             Controls.Add(landingHint);
 
@@ -369,32 +373,36 @@ namespace GermanyProxyManager
             appConnectionLabel.Location = new Point(32, 778);
             Controls.Add(appConnectionLabel);
 
-            Panel testCard = CreateCard(new Point(28, 818), new Size(1044, 150));
+            Panel testCard = CreateCard(new Point(28, 818), new Size(1044, 178));
             Controls.Add(testCard);
 
-            Label testTitle = CreateSectionTitle("服务出口检测（不访问 Claude，不证明应用已接入）", new Point(26, 17));
+            Label testTitle = CreateSectionTitle("两条线路的公网出口", new Point(26, 14));
             testCard.Controls.Add(testTitle);
 
-            resultLabel = new Label();
-            resultLabel.Text = "点击“检测出口”查看当前公网 IP";
-            resultLabel.ForeColor = Gray;
-            resultLabel.AutoEllipsis = true;
-            resultLabel.Location = new Point(26, 62);
-            resultLabel.Size = new Size(700, 58);
+            strictResult = CreateStatusLabel("", new Point(26, 55));
+            regularResult = CreateStatusLabel("", new Point(26, 89));
+            testCard.Controls.Add(strictResult);
+            testCard.Controls.Add(regularResult);
+
+            resultLabel = new Label {
+                ForeColor = Gray, Location = new Point(26, 126), Size = new Size(990, 45),
+                Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Regular, GraphicsUnit.Pixel),
+                AutoEllipsis = true
+            };
             testCard.Controls.Add(resultLabel);
 
             testButton = new Button();
-            testButton.Text = "检测出口";
-            testButton.Size = new Size(120, 50);
-            testButton.Location = new Point(766, 60);
+            testButton.Text = "检测两路";
+            testButton.Size = new Size(120, 40);
+            testButton.Location = new Point(766, 10);
             StyleActionButton(testButton, Blue, Color.White);
             testButton.Click += async delegate { await TestAllExitsAsync(); };
             testCard.Controls.Add(testButton);
 
             reconnectButton = new Button();
             reconnectButton.Text = "重新连接";
-            reconnectButton.Size = new Size(120, 50);
-            reconnectButton.Location = new Point(900, 60);
+            reconnectButton.Size = new Size(120, 40);
+            reconnectButton.Location = new Point(900, 10);
             StyleActionButton(reconnectButton, Color.White, Navy);
             reconnectButton.FlatAppearance.BorderColor = Color.FromArgb(190, 201, 214);
             reconnectButton.Click += async delegate { await ReconnectAsync(); };
@@ -404,7 +412,7 @@ namespace GermanyProxyManager
             footer.Text = "× 收进托盘；退出撤销 Edge 接管并停止落地。系统设置不变；Firefox / Claude 断网保护保留。";
             footer.ForeColor = Gray;
             footer.AutoSize = true;
-            footer.Location = new Point(32, 990);
+            footer.Location = new Point(32, 1012);
             Controls.Add(footer);
         }
 
@@ -488,7 +496,8 @@ namespace GermanyProxyManager
                     if(command=="on" || command=="off")SetEdgeRequested(command=="on");
                     else if(command!="status")throw new InvalidOperationException("Expected on, off, or status");
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
-                        ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status
+                        ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
+                        strictExitText=strictSummary.Text, regularExitText=regularSummary.Text
                     });
                 }));
             } catch(Exception ex) {
@@ -559,7 +568,7 @@ namespace GermanyProxyManager
                 trayNoticeShown = true;
                 trayIcon.ShowBalloonTip(
                     2500,
-                    "德国代理切换器仍在运行",
+                    "落地代理配置器仍在运行",
                     "双击托盘图标可恢复；右键选择“彻底退出”才会关闭转发。",
                     ToolTipIcon.Info
                 );
@@ -572,6 +581,7 @@ namespace GermanyProxyManager
             WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+            RefreshIfStale();
         }
 
         private Panel CreateCard(Point location, Size size)
@@ -653,7 +663,7 @@ namespace GermanyProxyManager
             {
                 Directory.CreateDirectory(RouterDir);
                 string previousMode = ReadMode();
-                hasExitTest = false;
+                InvalidateExits();
 
                 if (mode == "off")
                 {
@@ -676,6 +686,7 @@ namespace GermanyProxyManager
                 }
                 if (mode != "off") await ApplyIntegratedAsync();
                 RefreshStatus();
+                RefreshStrictPanel();
             }
             catch (Exception ex)
             {
@@ -699,7 +710,7 @@ namespace GermanyProxyManager
         {
             if (routeBusy) return;
             routeBusy = true;
-            hasExitTest = false;
+            InvalidateExits();
             SetRouteControls(false);
             resultLabel.ForeColor = Orange;
             resultLabel.Text = "正在应用并检测所选链路……";
@@ -708,7 +719,7 @@ namespace GermanyProxyManager
                 await Task.Run(delegate { RunHiddenChecked("powershell.exe",
                     "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + script + "\" " + arguments); });
                 if (ReadMode() == "off") resultLabel.Text = "选择已保存；启用转发模式后连接。";
-                else await TestExitAsync();
+                else await MeasureExitsAsync();
             }
             catch (Exception ex)
             {
@@ -745,13 +756,6 @@ namespace GermanyProxyManager
         {
             return choice == "nas04" ? ip == "212.121.132.230"
                 : ip == "192.248.188.234" || ip == "2a05:f480:1800:2d04:5400:5ff:fe92:1848";
-        }
-
-        private bool ExitResultIsFresh()
-        {
-            return hasExitTest && lastExitChoice == ReadLandingChoice()
-                && lastTestRoute == ReadUpstreamChoice() + "|" + ReadClashEndpoint() + "|" + ReadMode()
-                && (DateTime.Now - lastExitTestAt).TotalSeconds < 60;
         }
 
         private static int UpstreamChoiceIndex(string choice)
@@ -824,101 +828,6 @@ namespace GermanyProxyManager
             return parts[0] + ":" + port;
         }
 
-        private async Task TestExitAsync()
-        {
-            testButton.Enabled = false;
-            refreshStatusButton.Enabled = false;
-            hasExitTest = false;
-            string testedChoice = ReadLandingChoice();
-            string testedRoute = ReadUpstreamChoice() + "|" + ReadClashEndpoint() + "|" + ReadMode();
-            resultLabel.ForeColor = Gray;
-            resultLabel.Text = "正在检测出口……";
-
-            try
-            {
-                string mode = ReadMode();
-                if (mode == "off") {
-                    resultLabel.Text = "落地已停止；未发起任何出口请求。";
-                    resultLabel.ForeColor = Gray;
-                    return;
-                }
-                if (mode != "off" && !IsListening(18484))
-                    throw new InvalidOperationException("落地转发未连接，请点击“重新连接”。");
-
-                string baseEndpoint = ReadUpstreamChoice() == "wanda" ? "127.0.0.1:7892" : ReadClashEndpoint();
-                bool wandaAvailable = IsListening(ParseEndpointPort(baseEndpoint));
-                string proxy;
-                string url;
-                if (mode == "off")
-                {
-                    proxy = wandaAvailable ? "http://" + baseEndpoint : null;
-                    url = wandaAvailable ? "https://api.ipify.org" : "http://myip.ipip.net";
-                }
-                else
-                {
-                    proxy = "http://127.0.0.1:18484";
-                    url = "https://api.ipify.org";
-                }
-
-                string response = null;
-                try { response = await DownloadStringAsync(url, proxy); }
-                catch { } // Retry a different measurement site through the SAME landing proxy.
-                if (response == null) response = await DownloadStringAsync("https://ipinfo.io/ip", proxy);
-                string value = response.Trim();
-                if (mode == "off")
-                {
-                    hasExitTest = true;
-                    lastExitMatches = false;
-                    resultLabel.ForeColor = Blue;
-                    resultLabel.Text = wandaAvailable
-                        ? "上游当前出口：" + value
-                        : "本地网络：" + value;
-                }
-                else
-                {
-                    bool isGermany = MatchesLanding(value, testedChoice);
-                    hasExitTest = true;
-                    lastExitMatches = isGermany;
-                    string expected = isGermany ? (testedChoice == "nas04" ? "NAS04 出口通过" : "原德国出口通过") : "与所选出口不符";
-                    resultLabel.ForeColor = isGermany ? Green : Red;
-                    resultLabel.Text = "公网 IP：" + value + "    判定：" + expected;
-                }
-            }
-            catch (Exception ex)
-            {
-                resultLabel.ForeColor = Red;
-                hasExitTest = true;
-                lastExitMatches = false;
-                resultLabel.Text = "检测失败：" + ex.Message;
-            }
-            finally
-            {
-                lastExitChoice = testedChoice;
-                lastTestRoute = testedRoute;
-                lastExitTestAt = DateTime.Now;
-                testButton.Enabled = !routeBusy;
-                refreshStatusButton.Enabled = !routeBusy;
-                RefreshStatus();
-            }
-        }
-
-        private static Task<string> DownloadStringAsync(string url, string proxyUrl)
-        {
-            return Task.Run(delegate
-            {
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                ServicePointManager.CheckCertificateRevocationList = false;
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                request.Proxy = string.IsNullOrEmpty(proxyUrl) ? null : new WebProxy(proxyUrl);
-                request.Timeout = 15000;
-                request.ReadWriteTimeout = 15000;
-                request.UserAgent = "GermanyProxyManager/1.0";
-                using (WebResponse response = request.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                    return reader.ReadToEnd();
-            });
-        }
-
         private void RefreshStatus()
         {
             RefreshEdgePolicy();
@@ -927,17 +836,19 @@ namespace GermanyProxyManager
             bool upstreamListening = upstreamChoice == "wanda"
                     ? IsListening(7892)
                     : IsListening(ParseEndpointPort(ReadClashEndpoint()));
-            bool port18484 = IsListening(18484);
-
-            SetUpstreamStatus(mode, upstreamListening);
-            SetLandingStatus(mode, port18484);
-            SetStatus(routerStatus, "● 分流入口 18484", port18484);
+            string upstream = upstreamChoice == "wanda" ? "Wanda 7892" : "Clash " + ReadClashEndpoint();
+            bool supervisionMissing = mode != "off" &&
+                (DateTime.Now - File.GetLastWriteTime(Path.Combine(RouterDir, "supervisor-heartbeat.txt"))).TotalSeconds > 90;
+            wandaStatus.Text = "常规上游  " + upstream + (upstreamListening ? "  ·  正在监听" : "  ·  未连接")
+                + (supervisionMissing ? "  ·  常规线路监控失联" : "");
+            wandaStatus.ForeColor = upstreamListening && !supervisionMissing ? Navy : Orange;
+            RenderExits();
 
             modeValue.Text = "当前模式：" + ModeDisplay(mode);
             if (trayStatusItem != null)
                 trayStatusItem.Text = "当前模式：" + ModeDisplay(mode);
             if (trayIcon != null)
-                trayIcon.Text = "德国代理切换器 - " + ModeDisplay(mode);
+                trayIcon.Text = "落地代理配置器 - " + ModeDisplay(mode);
             string proxy = GetSystemProxy();
             systemProxyValue.Text = "系统代理：" + (string.IsNullOrEmpty(proxy) ? "未启用" : proxy);
             systemProxyValue.ForeColor = Gray;
@@ -952,78 +863,6 @@ namespace GermanyProxyManager
             HighlightMode(appsButton, mode == "apps");
             // Preserve the user's staged endpoint until Apply; timer refresh must not discard edits.
 
-        }
-
-        private void SetStatus(Label label, string text, bool ok)
-        {
-            label.Text = text + (ok ? "  正常" : "  未连接");
-            label.ForeColor = ok ? Green : Red;
-        }
-
-        private void SetUpstreamStatus(string mode, bool clashListening)
-        {
-            string endpoint = ReadClashEndpoint();
-            string choice = ReadUpstreamChoice();
-            string label = choice == "wanda"
-                    ? "● 常规上游 Wanda 7892"
-                    : "● 常规上游 Clash " + endpoint;
-            if (mode == "off")
-            {
-                SetStatus(wandaStatus, label, clashListening);
-                return;
-            }
-            if (!clashListening)
-            {
-                wandaStatus.Text = label + "  未连接";
-                wandaStatus.ForeColor = Red;
-                return;
-            }
-            if (ExitResultIsFresh())
-            {
-                wandaStatus.Text = label + "  本地接口正在监听（落地结果见下方）";
-                wandaStatus.ForeColor = Green;
-                return;
-            }
-            try
-            {
-                FileInfo health = new FileInfo(UpstreamHealthFile);
-                string value = health.Exists ? File.ReadAllText(UpstreamHealthFile) : "";
-                double ageSeconds = health.Exists ? (DateTime.Now - health.LastWriteTime).TotalSeconds : 999;
-                string active = ReadHealthValue(value, "active");
-                if (ageSeconds > 60)
-                {
-                    wandaStatus.Text = label + "  接口正常，链路待检测";
-                    wandaStatus.ForeColor = Orange;
-                }
-                else if (active == "Clash-Upstream")
-                {
-                    wandaStatus.Text = label;
-                    wandaStatus.ForeColor = value.Contains("state=healthy") || value.Contains("state=manual") ? Green : Orange;
-                }
-                else if (active == "Wanda-Upstream")
-                {
-                    wandaStatus.Text = "● 兼容接口 WandaCloud 7892";
-                    wandaStatus.ForeColor = value.Contains("state=manual") ? Green : Orange;
-                }
-                else
-                {
-                    wandaStatus.Text = label + "  验证中";
-                    wandaStatus.ForeColor = Orange;
-                }
-            }
-            catch
-            {
-                wandaStatus.Text = label + "  状态未知";
-                wandaStatus.ForeColor = Orange;
-            }
-        }
-
-        private static string ReadHealthValue(string content, string key)
-        {
-            string prefix = key + "=";
-            string line = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .FirstOrDefault(item => item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-            return line == null ? "" : line.Substring(prefix.Length).Trim();
         }
 
         private static string ReadClashEndpoint()
@@ -1054,52 +893,6 @@ namespace GermanyProxyManager
             }
             catch { }
             return "clash";
-        }
-
-        private void SetLandingStatus(string mode, bool routerListening)
-        {
-            string choice = ReadLandingChoice();
-            string label = choice == "nas04" ? "● NAS04 212.121.132.230" : "● 德国 192.248.188.234";
-            string state = "待检测";
-            Color color = Orange;
-            if (mode == "off") { state = "待命"; color = Gray; }
-            else if (!routerListening) { state = "未连接"; color = Red; }
-            else if (ExitResultIsFresh()) {
-                state = lastExitMatches ? "出口检测通过" : "出口检测失败";
-                color = lastExitMatches ? Green : Red;
-            }
-            else {
-                try {
-                    FileInfo file = new FileInfo(RouteHealthFile);
-                    string value = file.Exists ? File.ReadAllText(RouteHealthFile) : "";
-                    string expected = choice == "nas04" ? "212.121.132.230" : "192.248.188.234";
-                    bool matches = value.Contains("exit=" + expected) || (choice == "germany" && value.Contains("exit=2a05:f480:1800:2d04:5400:5ff:fe92:1848"));
-                    if (file.Exists && (DateTime.Now - file.LastWriteTime).TotalSeconds <= 60 && matches && value.Contains("state=healthy")) {
-                        state = "出口健康"; color = Green;
-                    }
-                } catch { }
-            }
-            tunnelStatus.Text = label + "  " + state;
-            tunnelStatus.ForeColor = color;
-            if (mode != "off") {
-                FileInfo heartbeat = new FileInfo(Path.Combine(RouterDir, "supervisor-heartbeat.txt"));
-                if (!heartbeat.Exists || (DateTime.Now - heartbeat.LastWriteTime).TotalSeconds > 90) {
-                    tunnelStatus.Text = label + "  监督已停止/失联，请重新连接";
-                    tunnelStatus.ForeColor = Orange;
-                }
-            }
-        }
-
-        private static bool IsRouteHealthy()
-        {
-            try
-            {
-                FileInfo health = new FileInfo(RouteHealthFile);
-                if (!health.Exists || (DateTime.Now - health.LastWriteTime).TotalSeconds > 30)
-                    return false;
-                return File.ReadAllText(RouteHealthFile).Contains("state=healthy");
-            }
-            catch { return false; }
         }
 
         private void HighlightMode(Button button, bool selected)
