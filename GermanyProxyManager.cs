@@ -94,7 +94,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.5";
+            Text = "落地代理配置器 · 0.6";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -123,7 +123,10 @@ namespace GermanyProxyManager
 
             statusTimer = new Timer();
             statusTimer.Interval = 2000;
-            statusTimer.Tick += delegate { RefreshStatus(); };
+            statusTimer.Tick += delegate {
+                if (routeBusy || testing) UpdateProgress();
+                else RefreshStatus();
+            };
             statusTimer.Start();
         }
 

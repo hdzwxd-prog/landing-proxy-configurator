@@ -1,5 +1,6 @@
-param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer)
+param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager)
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'RouteListener.ps1')
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $mutex=[Threading.Mutex]::new($false,'Local\StrictGermanyRoute18485')
 $held=$false
@@ -7,7 +8,7 @@ try {
     try{$held=$mutex.WaitOne(30000)}catch [Threading.AbandonedMutexException]{$held=$true}
     if(-not $held){throw 'Another Germany-only operation is in progress.'}
     $exe=Join-Path $root 'strict-germany-core.exe'
-    $listener=Get-NetTCPConnection -LocalPort 18485 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    $listener=Get-RouteListener 18485
     if($listener){$p=Get-Process -Id $listener.OwningProcess;if($p.Path -ne $exe){throw 'Unexpected port owner; refused.'}}
     $path=Join-Path $root 'config.json'
     if(-not $Stop){
@@ -58,5 +59,5 @@ try {
     Set-Content (Join-Path $root 'upstream-choice.txt') $Choice -Encoding ASCII
     Set-Content (Join-Path $root 'enabled.txt') 'true' -Encoding ASCII
     # Keep the user's explicit choice even on failure. Never select a working alternate.
-    & (Join-Path $root 'Start-StrictGermany.ps1')
+    & (Join-Path $root 'Start-StrictGermany.ps1') -VerifyInManager:$VerifyInManager
 } finally {if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}

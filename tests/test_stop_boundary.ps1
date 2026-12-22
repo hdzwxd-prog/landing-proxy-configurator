@@ -12,10 +12,15 @@ try {
     function Stop-Process {throw 'Unexpected real process stop'}
     function New-ItemProperty {throw 'System registry mutation is forbidden'}
     function Set-ItemProperty {throw 'System registry mutation is forbidden'}
-    function Get-NetTCPConnection {
-        param($LocalPort,$State,$ErrorAction)
-        if($LocalPort -ne 18485){throw 'Unexpected second entry'}
-        if($foreign){[pscustomobject]@{LocalPort=18485;OwningProcess=$PID}}
+    Copy-Item $script $strict
+    $script=Join-Path $strict 'Set-StrictUpstream.ps1'
+    $helper=Join-Path $PSScriptRoot '..\strict\RouteListener.ps1'
+    $functions=Get-Content -LiteralPath $helper -Raw
+    $functions.Substring($functions.IndexOf('function Get-RouteListener')) | Set-Content (Join-Path $strict 'RouteListener.ps1')
+    function Get-RouteTcpRows {
+        '  TCP  127.0.0.1:184850  0.0.0.0:0  LISTENING  106'
+        '  TCP  127.0.0.1:18485  127.0.0.1:32123  ESTABLISHED  107'
+        if($foreign){"  TCP  127.0.0.1:18485  0.0.0.0:0  LISTENING  $PID"}
     }
     $foreign=$true
     $rejected=$false

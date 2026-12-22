@@ -1,4 +1,5 @@
-param([switch]$CheckOnly)
+param([switch]$CheckOnly,[switch]$VerifyInManager)
+. (Join-Path $PSScriptRoot 'RouteListener.ps1')
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $exe=Join-Path $root 'strict-germany-core.exe'
@@ -14,7 +15,7 @@ if($ssh){
 } elseif($config.rules[0] -eq 'MATCH,Germany-VLESS'){
     $expected=@('192.248.188.234','2a05:f480:1800:2d04:5400:5ff:fe92:1848')
 } else {throw 'Unexpected exit rule'}
-$listener=Get-NetTCPConnection -State Listen -LocalPort 18485 -ErrorAction SilentlyContinue
+$listener=Get-RouteListener 18485
 if($listener) {
     $owner=Get-Process -Id $listener[0].OwningProcess -ErrorAction Stop
     if($owner.Path -ne $exe){throw '18485 is owned by another program; refused.'}
@@ -30,8 +31,20 @@ if($listener) {
         if($ssh){$env:SAFE_PATHS=$identity}
         $owner=Start-Process -FilePath $exe -ArgumentList ('-d "'+$root+'" -f "'+(Join-Path $root 'config.json')+'"') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $root 'core.out.log') -RedirectStandardError (Join-Path $root 'core.err.log') -PassThru
     } finally {$env:SAFE_PATHS=$savedPaths}
-    Start-Sleep -Milliseconds 700
+    $wait=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        if($owner.HasExited){throw 'Route process exited before listening'}
+        $ready=Get-RouteListener 18485
+        if($ready){
+            if($ready.OwningProcess -ne $owner.Id){throw 'Unexpected listener during startup'}
+            break
+        }
+        Start-Sleep -Milliseconds 40
+    } while($wait.ElapsedMilliseconds -lt 5000)
+    if(!$ready){throw 'Route listener did not start in 5 seconds'}
 }
+# Only the GUI supplies its own fresh IP measurement. Login checks always run here.
+if($VerifyInManager -and !$CheckOnly){return}
 $verified=$false
 $noProxy=$env:NO_PROXY
 try {
@@ -40,7 +53,7 @@ try {
         $result=& "$env:WINDIR\System32\curl.exe" -q --silent --fail --proxy http://127.0.0.1:18485 --connect-timeout 8 --max-time 12 $url
         if($LASTEXITCODE -ne 0){continue}
         if("$result".Trim() -notin $expected){throw 'Exit does not match selected server'}
-        $current=Get-NetTCPConnection -State Listen -LocalPort 18485 -ErrorAction Stop | Select-Object -First 1
+        $current=Get-RouteListener 18485
         if($owner.HasExited -or $current.OwningProcess -ne $owner.Id){throw 'Route changed during verification'}
         $verified=$true
         break

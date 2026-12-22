@@ -73,11 +73,14 @@ namespace GermanyProxyManager
             if (measurement == null || !measurement.Fresh) await TestExitAsync();
         }
 
-        private async Task TestExitAsync()
+        private async Task TestExitAsync(bool afterApply = false)
         {
             if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
             string route = RouteKey();
             testing = true;
+            if (!afterApply) operationTime.Restart();
+            statusTimer.Interval = 250;
+            stage = "正在核对公网出口";
             measurement = null;
             RefreshStatus();
             try {
@@ -86,7 +89,11 @@ namespace GermanyProxyManager
             } catch { measurement = new ExitMeasurement(route,null,"检测失败，请重试"); }
             finally {
                 testing = false;
-                if (!IsDisposed) RefreshStatus();
+                if (!IsDisposed) {
+                    statusTimer.Interval = 2000;
+                    operationTime.Stop();
+                    RefreshStatus();
+                }
             }
         }
 
@@ -104,7 +111,7 @@ namespace GermanyProxyManager
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.5";
+                    request.UserAgent = "LandingProxyConfigurator/0.6";
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
                         IPAddress ip;
@@ -139,7 +146,7 @@ namespace GermanyProxyManager
                 for (int i = 0; i < count; i++) {
                     IntPtr row = IntPtr.Add(table, 4 + i * rowSize);
                     if (Marshal.ReadInt32(row, 4) != 0x0100007f ||
-                        IPAddress.NetworkToHostOrder(Marshal.ReadInt16(row, 8)) != port) continue;
+                        (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(row, 8)) != port) continue;
                     using (Process p = Process.GetProcessById(Marshal.ReadInt32(row, 20))) {
                         if (string.Equals(p.MainModule.FileName, program, StringComparison.OrdinalIgnoreCase))
                             return p.Id;
@@ -158,12 +165,12 @@ namespace GermanyProxyManager
             if (measurement != null && measurement.Route != RouteKey()) measurement = null;
             Color color = Gray;
             string text;
-            if (routeBusy) text = "正在更新线路…";
+            if (routeBusy) text = ProgressText();
             else if (!EnabledOnDisk()) {
                 text = owner == 0 ? "落地已停止" : "入口仍在运行，请检查服务状态";
                 if (owner != 0) color = Red;
             } else if (owner == 0) { text = "德国入口不可用或进程无法核实"; color = Red; }
-            else if (testing) text = "正在检测公网出口…";
+            else if (testing) text = ProgressText();
             else if (measurement == null) { text = "入口已启动，出口待检测"; color = Orange; }
             else {
                 string time = "    " + measurement.CheckedAt.ToString("HH:mm:ss");

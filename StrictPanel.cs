@@ -45,9 +45,21 @@ namespace GermanyProxyManager
             return "unknown";
         }
 
+        private readonly System.Diagnostics.Stopwatch operationTime = new System.Diagnostics.Stopwatch();
+        private string stage;
+        private string ProgressText()
+        {
+            return stage + "…    " + operationTime.Elapsed.TotalSeconds.ToString("0.0") + " 秒";
+        }
+        private void UpdateProgress()
+        {
+            exitLabel.Text = ProgressText();
+            if (trayStatusItem != null) trayStatusItem.Text = exitLabel.Text;
+        }
+
         private async Task ChangeRouteAsync(bool stop, bool recover)
         {
-            if (routeBusy || allowExit || (recover && (!EnabledOnDisk() || IsListening(18485)))) return;
+            if (routeBusy || testing || allowExit || (recover && (!EnabledOnDisk() || IsListening(18485)))) return;
             string choice = UpstreamChoiceFromIndex(upstreamChoiceBox.SelectedIndex);
             if (!recover && !stop && exitChoiceBox.SelectedIndex < 0) return;
             string selected = exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless";
@@ -58,32 +70,49 @@ namespace GermanyProxyManager
                 return;
             }
             routeBusy = true;
+            operationTime.Restart();
+            statusTimer.Interval = 250;
+            stage = stop ? "正在停止服务" : recover ? "正在恢复原线路" : "正在校验配置并启动服务";
             measurement = null;
             edgeVerifiedKey = null;
             if (stop) edgeLease.SetEnabled(false);
-            resultLabel.Text = stop ? "正在停止…" : recover ? "正在恢复原线路…" : "正在应用所选上游…";
+            resultLabel.Text = stop ? "停止后保留应用隔离设置。" : "服务就绪后将核对出口 IP，不自动切换线路。";
             resultLabel.ForeColor = Gray;
             RefreshStatus();
+            bool applied = false;
             try {
                 await Task.Run(delegate {
                     if (stop) RunCleanup();
                     else {
                         string script = recover ? "Start-StrictGermany.ps1" : "Set-StrictUpstream.ps1";
                         string args = recover ? "" : " -ExitServer " + selected + " -Choice " + choice + " -Endpoint \"" + endpoint + "\"";
-                        RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(StrictDir,script) + "\"" + args);
+                        RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(StrictDir,script) + "\" -VerifyInManager" + args);
                         if (!recover && choice == "clash") File.WriteAllText(ClashEndpointFile,endpoint);
                     }
                 });
                 if (!recover && !stop && ReadExit() != selected) throw new InvalidOperationException("未应用所选出口");
-                resultLabel.Text = stop ? "已停止。系统代理保持不变。" : "已启动，出口检测结果见上方。";
+                if (!stop && (!EnabledOnDisk() || CoreOwner() == 0)) throw new InvalidOperationException("入口未就绪");
+                applied = true;
+                resultLabel.Text = stop ? "已停止。系统代理保持不变。" : "服务已就绪，正在核对所选出口。";
             } catch {
                 resultLabel.Text = stop ? "未能确认停止，请检查服务。" : "应用或校验失败。请核对上方目标与实测地址，未自动切换。";
                 resultLabel.ForeColor = Red;
             } finally {
                 routeBusy = false;
+                operationTime.Stop();
+                statusTimer.Interval = 2000;
                 RefreshStatus();
             }
-            if (!stop) await TestExitAsync();
+            if (stop || !applied || IsDisposed) return;
+            double ready = operationTime.Elapsed.TotalSeconds;
+            operationTime.Start();
+            await TestExitAsync(true);
+            operationTime.Stop();
+            if (IsDisposed) return;
+            double elapsed = operationTime.Elapsed.TotalSeconds;
+            resultLabel.ForeColor = Gray;
+            resultLabel.Text = String.Format("上次操作    服务就绪 {0:0.0} 秒    出口检测 {1:0.0} 秒    共 {2:0.0} 秒",
+                ready, elapsed - ready, elapsed);
         }
 
         private void RefreshStatus()

@@ -1,7 +1,7 @@
 ﻿# 独立德国严格入口（分阶段部署，Code 完整验收未完成）
 
 这组工具用于 Firefox 和 Claude 的固定德国出口，本机只保留一个入口。
-0.5 版只使用 18485，唯一的 MATCH 规则由用户手动选定 Germany-VLESS 或 Germany-SSH。没有 DIRECT、自动回退组或控制接口。SSH 使用本机现有密钥路径，并从 known_hosts 核对指定主机。
+0.6 版只使用 18485，唯一的 MATCH 规则由用户手动选定 Germany-VLESS 或 Germany-SSH。没有 DIRECT、自动回退组或控制接口。SSH 使用本机现有密钥路径，并从 known_hosts 核对指定主机。
 第一跳是明确选择的本机 HTTP/mixed 端口，没有自动选路。
 
 `StrictNetworkLock.cpp` 使用 Windows 原生 WFP 持久过滤器，按应用路径和 Claude 包身份限定连接。
@@ -20,7 +20,8 @@ Code/Cowork 任意子进程、虚拟机和共享 Python/Node 不因桌面程序�
 - `firefox-policies.json` 全安装锁定代理并关闭直接回退、WebRTC、HTTP/3、定位及 DNS 预取。
 - `Build.ps1` 编译 WFP 管理程序，需要 Visual C++ Build Tools 和 Windows SDK。
 - `Install-Isolation.ps1` 经管理员授权安装隔离，`-IncludeClaude` 才同时安装 Claude 管理代理和包/程序规则。
-- `Start-StrictGermany.ps1` 启动独立核心并检查德国实际出口。
+- RouteListener.ps1、Set-StrictUpstream.ps1、Start-StrictGermany.ps1 需部署在同一目录。使用 Windows 自带的 netstat 查询 IPv4 监听 PID，并核对进程路径。
+- 配置器重连时仅在服务就绪后执行一次出口检测，主站请求失败才尝试备用检测站。独立启动和 CLI 的 -CheckOnly 仍由脚本核验出口。
 - `Start-StrictApp.ps1` 在安装状态、代理策略和出口检查通过后启动应用；Claude 升级后要求重新检查。
 
 凭据与运行产物在用户 `.ssh/GermanyRouter/StrictGermany` 内，目录 ACL 只允许当前用户、SYSTEM 和管理员。
