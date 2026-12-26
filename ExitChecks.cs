@@ -18,13 +18,15 @@ namespace GermanyProxyManager
             internal readonly string Route;
             internal readonly string Address;
             internal readonly string Error;
+            internal readonly bool Unreachable;
             internal readonly DateTime CheckedAt = DateTime.Now;
 
-            internal ExitMeasurement(string route, string address, string error)
+            internal ExitMeasurement(string route, string address, string error, bool unreachable = false)
             {
                 Route = route;
                 Address = address;
                 Error = error;
+                Unreachable = unreachable;
             }
 
             internal bool Fresh {
@@ -54,7 +56,7 @@ namespace GermanyProxyManager
 
         private static string RouteKey()
         {
-            return CoreOwner() + "|" + ReadExit() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint();
+            return CoreOwner() + "|" + ReadExit() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint() + "|" + ConfigStamp();
         }
 
         private static bool MatchesLanding(string ip)
@@ -98,18 +100,62 @@ namespace GermanyProxyManager
         {
             if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
             string route = RouteKey();
+            string target = ReadExit();
+            long stamp = ConfigStamp();
+            int owner = CoreOwner();
+            bool rebuild = false;
+            bool wasFailing = health.Failures > 0 || (measurement != null && !MatchesServer(measurement.Address,target));
             var probe = new CancellationTokenSource();
             activeProbe = probe;
             operationTime.Restart();
             statusTimer.Interval = 250;
-            stage = "后台检测出口，尚未确认";
-            measurement = null;
+            stage = measurement != null && measurement.Fresh && measurement.Route == route && MatchesServer(measurement.Address,target)
+                ? "上次实测 " + measurement.Address + "，正在复测" : "后台检测出口，尚未确认";
             RefreshStatus();
             ExitMeasurement result = null;
             try {
                 result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                if (probe.IsCancellationRequested || route != RouteKey()) return;
+                bool matched = MatchesServer(result.Address,target);
+                bool retry = health.Record(route,DateTime.UtcNow,matched,result.Unreachable);
+                if (matched && wasFailing) {
+                    resultLabel.Text = "原线路已恢复，出口验证通过。";
+                    resultLabel.ForeColor = Green;
+                } else if (!matched) {
+                    resultLabel.ForeColor = Orange;
+                    resultLabel.Text = !result.Unreachable ? "出口未确认，请核对目标。不会自动换线。" :
+                        health.Failures == 1 ? "首次失败，6 秒后再测。当前连接保留。" :
+                        "出口未验证，15 秒后复测。重连尝试有冷却时间。";
+                }
+                if (retry) {
+                    stage = "验证同一出口能否重新连接";
+                    resultLabel.Text = "连续检测失败，正在试连原线路。";
+                    bool fresh = await Task.Run(() => CheckFreshSession(target,stamp,probe.Token));
+                    if (probe.IsCancellationRequested || route != RouteKey()) return;
+                    if (fresh) {
+                        stage = "新连接验证通过，复查原连接";
+                        result = await Task.Run(() => CheckExit(18485,Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                        if (probe.IsCancellationRequested || route != RouteKey()) return;
+                        rebuild = result.Unreachable;
+                        if (!rebuild) {
+                            matched = MatchesServer(result.Address,target);
+                            health.Record(route,DateTime.UtcNow,matched,false);
+                            resultLabel.Text = matched ? "原线路已恢复，取消重连。" : "实测与目标不符，暂停自动重连。";
+                            resultLabel.ForeColor = matched ? Green : Red;
+                        }
+                    } else {
+                        resultLabel.Text = "新连接也未通过验证。保留原线路，继续检测。";
+                    }
+                }
             } catch (OperationCanceledException) { }
-              catch (Exception) { result = new ExitMeasurement(route,null,"检测失败，请重试"); }
+              catch (Exception) {
+                if (!probe.IsCancellationRequested && route == RouteKey()) {
+                    result = new ExitMeasurement(route,null,"检测异常，稍后复测");
+                    health.Record(route,DateTime.UtcNow,false,false);
+                    resultLabel.Text = "未能完成验证，保留原线路。";
+                    resultLabel.ForeColor = Orange;
+                }
+            }
             finally {
                 // Even A -> B -> A must ignore A's first result and its timer cleanup.
                 if (activeProbe == probe) {
@@ -123,6 +169,8 @@ namespace GermanyProxyManager
                 }
                 probe.Dispose();
             }
+            if (rebuild && !IsDisposed && !allowExit && route == RouteKey() && stamp == ConfigStamp())
+                await ChangeRouteAsync(false,true,owner,stamp);
         }
 
         private static ExitMeasurement CheckExit(int port, string program, string route, CancellationToken cancellation)
@@ -140,7 +188,7 @@ namespace GermanyProxyManager
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.7";
+                    request.UserAgent = "LandingProxyConfigurator/0.8";
                     using (cancellation.Register(request.Abort))
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
@@ -155,7 +203,7 @@ namespace GermanyProxyManager
                 catch (WebException) { }
                 catch (IOException) { }
             }
-            return new ExitMeasurement(route, null, "出口检测失败，请重测");
+            return new ExitMeasurement(route, null, "出口检测失败，自动复测中", true);
         }
 
         // Windows IPv4 TCP_TABLE_OWNER_PID_LISTENER. Only accept the configured loopback listener.
@@ -208,7 +256,7 @@ namespace GermanyProxyManager
                 else if (!MatchesLanding(measurement.Address)) {
                     text = "不匹配    " + measurement.Address + time; color = Red;
                 } else if (!measurement.Fresh) {
-                    text = "上次实测    " + measurement.Address + time + "    请重测"; color = Gray;
+                    text = "上次实测    " + measurement.Address + time + "    待复测"; color = Gray;
                 } else { text = "实测    " + measurement.Address + "    匹配" + time; color = Green; }
             }
             exitLabel.Text = text;

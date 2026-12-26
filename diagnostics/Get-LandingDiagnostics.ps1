@@ -37,12 +37,21 @@ if($EvidencePath) {
     $attempts=@($evidence.attempts|Where-Object {$_.pid -in $verifiedIds})
 }
 $edgeRequest=$null
+$health=$null
 try {
     $control=Join-Path $PSScriptRoot 'Set-EdgeSession.ps1'
-    if(Test-Path $control){$state=(& $control -Action status)|ConvertFrom-Json;if($state.ok){$edgeRequest=[bool]$state.requested}}
+    if(Test-Path $control){
+        $state=(& $control -Action status)|ConvertFrom-Json
+        if($state.ok){
+            $edgeRequest=[bool]$state.requested
+            $health=$state | Select-Object version,route,target,exitText,verified,checking,healthFailures,repairAttempts,detail
+        }
+    }
 } catch { } # unavailable GUI is unknown, never a false claim of disabled routing
 $snapshot=[ordered]@{
     edgeRequested=$edgeRequest
+    landingHealth=$health
+    applicationPort=18485
     timestamp=[DateTime]::UtcNow.ToString('o')
     systemProxyEnabled=([int]$settings.ProxyEnable -eq 1)
     systemProxyPort=$(if($settings.ProxyEnable){LocalPort $settings.ProxyServer}else{0})

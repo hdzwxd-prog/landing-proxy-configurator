@@ -94,7 +94,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.7";
+            Text = "落地代理配置器 · 0.8";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -125,7 +125,7 @@ namespace GermanyProxyManager
             statusTimer.Interval = 2000;
             statusTimer.Tick += delegate {
                 if (routeBusy || testing) UpdateProgress();
-                else RefreshStatus();
+                else { RefreshStatus(); CheckHealthIfDue(); }
             };
             statusTimer.Start();
         }
@@ -204,7 +204,7 @@ namespace GermanyProxyManager
             applyUpstreamButton.Click += async delegate { await ChangeRouteAsync(false,false); };
             stopButton = ActionButton(upstream,"停止落地",678,76,170);
             stopButton.Click += async delegate { await ChangeRouteAsync(true,false); };
-            resultLabel = Line(upstream,"运行中选定即切换，旧连接会断开。检测在后台进行，故障不换出口。",21,104,646,30,15);
+            resultLabel = Line(upstream,"每 30 秒检测出口。连续失败会复查并尝试重连原线路，不自动切换。",21,104,646,30,15);
 
             // Only a user selection changes the active route. Startup and refresh are read-only.
             exitChoiceBox.SelectionChangeCommitted += async delegate { await CommitSelectionAsync(); };
@@ -327,7 +327,9 @@ namespace GermanyProxyManager
                     else if(command!="status")throw new InvalidOperationException("Expected on, off, or status");
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
                         ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
-                        exitText=exitLabel.Text, route=routeLabel.Text, target=targetLabel.Text
+                        exitText=exitLabel.Text, route=routeLabel.Text, target=targetLabel.Text,
+                        version="0.8", healthFailures=health.Failures, repairAttempts=health.Attempts,
+                        detail=resultLabel.Text, verified=ExitVerified(), checking=testing, busy=routeBusy
                     });
                 }));
             } catch(Exception ex) {

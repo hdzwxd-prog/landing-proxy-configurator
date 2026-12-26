@@ -7,6 +7,7 @@ providers/
 
 # Legacy local integration artifacts
 Test-*
+!diagnostics/Test-LandingHealth.ps1
 !Test-Claude-Landing.ps1
 !strict/Test-LoginPrerequisites.ps1
 !tests/Test-ProtectedAuthBrowser.ps1

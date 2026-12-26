@@ -25,6 +25,7 @@ namespace GermanyProxyManager
 
         private static long lastConfigWrite;
         private static string lastExit;
+        private static string transport;
         private static string ReadExit()
         {
             try {
@@ -39,7 +40,13 @@ namespace GermanyProxyManager
                 var rules = config["rules"] as System.Collections.ArrayList;
                 if (rules != null && rules.Count == 1) {
                     if ((string)rules[0] == "MATCH,Germany-SSH") return lastExit = "ssh";
-                    if ((string)rules[0] == "MATCH,Germany-VLESS") return lastExit = "vless";
+                    if ((string)rules[0] == "MATCH,Germany-VLESS") {
+                        transport = "未知协议";
+                        foreach (System.Collections.Generic.Dictionary<string,object> node in (System.Collections.ArrayList)config["proxies"])
+                            if ((string)node["name"] == "Germany-VLESS")
+                                transport = (string)node["type"] == "ssh" ? "SSH" : "VLESS";
+                        return lastExit = "vless";
+                    }
                 }
             } catch { }
             return "unknown";
@@ -66,9 +73,14 @@ namespace GermanyProxyManager
             UpdateUpstreamChoices(UpstreamChoiceIndex(ReadStrictChoice()));
         }
 
-        private async Task ChangeRouteAsync(bool stop, bool recover)
+        private async Task ChangeRouteAsync(bool stop, bool recover, int failedOwner = 0, long stamp = 0)
         {
-            if (routeBusy || allowExit || (recover && (!EnabledOnDisk() || IsListening(18485)))) return;
+            if (routeBusy || allowExit) return;
+            if (recover) {
+                if (!EnabledOnDisk() || CoreOwner() != failedOwner ||
+                    (failedOwner == 0 && IsListening(18485)) || (stamp != 0 && ConfigStamp() != stamp)) return;
+                stamp = ConfigStamp();
+            }
             string choice = UpstreamChoiceFromIndex(upstreamChoiceBox.SelectedIndex);
             if (!recover && !stop && exitChoiceBox.SelectedIndex < 0) return;
             string selected = exitChoiceBox.SelectedIndex == 1 ? "ssh" : "vless";
@@ -102,8 +114,8 @@ namespace GermanyProxyManager
                 await Task.Run(delegate {
                     if (stop) RunCleanup();
                     else {
-                        string script = recover ? "Start-StrictGermany.ps1" : "Set-StrictUpstream.ps1";
-                        string args = recover ? "" : " -ExitServer " + selected + " -Choice " + choice + " -Endpoint \"" + endpoint + "\"";
+                        string script = recover ? "Repair-StrictGermany.ps1" : "Set-StrictUpstream.ps1";
+                        string args = recover ? " -ExpectedOwner " + failedOwner + " -Stamp " + stamp : " -ExitServer " + selected + " -Choice " + choice + " -Endpoint \"" + endpoint + "\"";
                         if (switching) args += " -FastSwitch";
                         RunHiddenChecked("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(StrictDir,script) + "\" -VerifyInManager" + args);
                         if (!recover && choice == "clash") File.WriteAllText(ClashEndpointFile,endpoint);
@@ -112,9 +124,11 @@ namespace GermanyProxyManager
                 if (!recover && !stop && ReadExit() != selected) throw new InvalidOperationException("未应用所选出口");
                 if (!stop && (!EnabledOnDisk() || CoreOwner() == 0)) throw new InvalidOperationException("入口未就绪");
                 applied = true;
+                health.Reset(RouteKey(),recover);
+                if (recover) strictRecoveryAfter = DateTime.UtcNow.AddSeconds(20);
                 resultLabel.Text = stop ? "已停止。系统代理保持不变。" :
                     String.Format("{0}，耗时 {1:0.00} 秒。出口验证结果见上方。",
-                        previousOwner == CoreOwner() ? "已切换" : "服务已启动", operationTime.Elapsed.TotalSeconds);
+                        recover ? "已重建原线路" : previousOwner == CoreOwner() ? "已切换" : "服务已启动", operationTime.Elapsed.TotalSeconds);
             } catch {
                 RestoreActiveChoice();
                 resultLabel.Text = stop ? "未能确认停止，请检查服务。" : "应用或校验失败。请核对上方目标与实测地址，未自动切换。";
@@ -149,7 +163,7 @@ namespace GermanyProxyManager
             string choice = ReadStrictChoice();
             string current = ReadExit();
             targetLabel.Text = current == "ssh" ? "目标   212.121.132.230   ·   NAS04  /  SSH" :
-                current == "vless" ? "目标   192.248.188.234   ·   Vultr 机房" : "无法识别当前目标";
+                current == "vless" ? "目标   192.248.188.234   ·   Vultr 机房  /  " + transport : "无法识别当前目标";
             string upstream = choice == "wanda" ? "Wanda  127.0.0.1:7892" :
                 choice == "clash" ? "Clash  " + ReadClashEndpoint() : "上游未知";
             routeLabel.Text = (owner > 0 ? "本机入口  127.0.0.1:18485     →     " : "上次选择    ") + upstream;
