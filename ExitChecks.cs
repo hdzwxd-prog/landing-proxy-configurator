@@ -114,7 +114,12 @@ namespace GermanyProxyManager
             RefreshStatus();
             ExitMeasurement result = null;
             try {
-                result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                string choice = ReadStrictChoice();
+                int upstreamPort = choice == "wanda" ? 7892 : ParseEndpointPort(ReadClashEndpoint());
+                if ((choice == "wanda" || choice == "clash") && !IsListening(upstreamPort))
+                    result = new ExitMeasurement(route,null,(choice == "wanda" ? "Wanda " : "Clash ") + upstreamPort + " 未监听，等待恢复");
+                else
+                    result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
                 if (probe.IsCancellationRequested || route != RouteKey()) return;
                 bool matched = MatchesServer(result.Address,target);
                 bool retry = health.Record(route,DateTime.UtcNow,matched,result.Unreachable);
@@ -123,7 +128,7 @@ namespace GermanyProxyManager
                     resultLabel.ForeColor = Green;
                 } else if (!matched) {
                     resultLabel.ForeColor = Orange;
-                    resultLabel.Text = !result.Unreachable ? "出口未确认，请核对目标。不会自动换线。" :
+                    resultLabel.Text = !result.Unreachable ? "出口未确认，保留原设置，稍后复测。" :
                         health.Failures == 1 ? "首次失败，6 秒后再测。当前连接保留。" :
                         "出口未验证，15 秒后复测。重连尝试有冷却时间。";
                 }
@@ -144,7 +149,7 @@ namespace GermanyProxyManager
                             resultLabel.ForeColor = matched ? Green : Red;
                         }
                     } else {
-                        resultLabel.Text = "新连接也未通过验证。保留原线路，继续检测。";
+                        resultLabel.Text = "原连接和同线路试连都未通过，保留当前线路，继续检测。";
                     }
                 }
             } catch (OperationCanceledException) { }
@@ -179,6 +184,7 @@ namespace GermanyProxyManager
             if (owner == 0) return new ExitMeasurement(route, null, "无法核实入口进程");
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var proxy = new WebProxy("http://127.0.0.1:" + port, false);
+            bool siteResponded = false;
             foreach (string url in new[] { "https://api.ipify.org", "https://ipinfo.io/ip" }) {
                 try {
                     cancellation.ThrowIfCancellationRequested();
@@ -188,11 +194,12 @@ namespace GermanyProxyManager
                     request.AllowAutoRedirect = false;
                     request.KeepAlive = false;
                     request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.8";
+                    request.UserAgent = "LandingProxyConfigurator/0.9";
                     using (cancellation.Register(request.Abort))
                     using (var response = (HttpWebResponse)request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream())) {
                         IPAddress ip;
+                        siteResponded = true;
                         if (response.StatusCode != HttpStatusCode.OK ||
                             !IPAddress.TryParse(reader.ReadToEnd().Trim(), out ip)) continue;
                         if (ListenerOwner(port, program) != owner)
@@ -200,10 +207,18 @@ namespace GermanyProxyManager
                         return new ExitMeasurement(route, ip.ToString(), null);
                     }
                 }
-                catch (WebException) { }
+                catch (WebException ex) {
+                    if (ex.Response != null) {
+                        using (ex.Response) {
+                            var response = ex.Response as HttpWebResponse;
+                            if (response != null && (int)response.StatusCode == 429) siteResponded = true;
+                        }
+                    }
+                }
                 catch (IOException) { }
             }
-            return new ExitMeasurement(route, null, "出口检测失败，自动复测中", true);
+            if (siteResponded) return new ExitMeasurement(route,null,"查询站限流或返回异常，出口待确认");
+            return new ExitMeasurement(route, null, "两个查询站均未测得出口，正在复查", true);
         }
 
         // Windows IPv4 TCP_TABLE_OWNER_PID_LISTENER. Only accept the configured loopback listener.

@@ -31,6 +31,7 @@ try {$ui=(& (Join-Path $PSScriptRoot 'Set-EdgeSession.ps1') -Action status)|Conv
     upstreamListening=[bool]$first
     target=$server[0].server
     transport=$server[0].type
+    transportPort=$server[0].port
     lastUiResult=$ui.exitText
     verifiedByUi=$ui.verified
     failedRounds=$ui.healthFailures

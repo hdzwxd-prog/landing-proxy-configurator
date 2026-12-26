@@ -62,6 +62,7 @@ try {
         if($endpointValue -notmatch '^127\.0\.0\.1:(\d+)$'){throw 'Only local HTTP/mixed upstreams are supported'}
         $port=[int]$Matches[1]
         if($port -lt 1 -or $port -gt 65535 -or $port -in @(18484,18485,18583,18584,19090)){throw 'Invalid or recursive upstream port'}
+        $originalStamp=[IO.File]::GetLastWriteTimeUtc($path)
         $config=Get-Content $path -Raw | ConvertFrom-Json
         if(@($config.rules).Count -ne 1 -or $config.rules[0] -notin @('MATCH,Germany-VLESS','MATCH,Germany-SSH') -or
             $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485 -or $config.'allow-lan' -or
@@ -97,6 +98,19 @@ try {
             $config.rules=@('MATCH,Germany-SSH')
         }
         $hot=$listener -and $FastSwitch -and $config.'external-controller' -and $config.secret
+        . (Join-Path $PSScriptRoot 'RouteCandidate.ps1')
+        if($ExitServer -eq 'ssh'){
+            $config.proxies[2]=Select-VerifiedNode $root $upstream @($config.proxies[2])
+        } else {
+            $sshNode=New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'
+            $tlsNode=if(!$VultrSsh){Get-VultrTlsNode $vultr $root}
+            $options=if($Choice -eq 'clash'){@($tlsNode,$sshNode)}else{@($sshNode,$tlsNode)}
+            $config.proxies[1]=Select-VerifiedNode $root $upstream $options
+            $useVultrSsh=$config.proxies[1].type -eq 'ssh'
+        }
+        if([IO.File]::GetLastWriteTimeUtc($path) -ne $originalStamp -or
+           (Get-RouteListener 18485).OwningProcess -ne $listener.OwningProcess -or
+           ($listener -and $p.HasExited)){throw 'Route changed during verification'}
         if($hot){
             if($config.'external-controller' -eq $endpointValue){throw 'Invalid upstream port'}
         } else { New-LocalController $config }
@@ -137,6 +151,6 @@ try {
     [IO.File]::Replace($newPath,$path,($path+'.previous'))
     Set-Content (Join-Path $root 'upstream-choice.txt') $Choice -Encoding ASCII
     Set-Content (Join-Path $root 'enabled.txt') 'true' -Encoding ASCII
-    # Keep the user's explicit choice even on failure. Never select a working alternate.
+    # Only the verified choice can reach application startup.
     & (Join-Path $root 'Start-StrictGermany.ps1') -VerifyInManager:$VerifyInManager
 } finally {if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}

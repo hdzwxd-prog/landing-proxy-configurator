@@ -44,7 +44,7 @@ namespace GermanyProxyManager
                         transport = "未知协议";
                         foreach (System.Collections.Generic.Dictionary<string,object> node in (System.Collections.ArrayList)config["proxies"])
                             if ((string)node["name"] == "Germany-VLESS")
-                                transport = (string)node["type"] == "ssh" ? "SSH" : "VLESS";
+                                transport = (string)node["type"] == "ssh" ? "SSH 22" : "VLESS 443";
                         return lastExit = "vless";
                     }
                 }
@@ -92,21 +92,22 @@ namespace GermanyProxyManager
                 return;
             }
             int previousOwner = CoreOwner();
-            bool switching = !stop && !recover && previousOwner > 0 &&
-                (selected != ReadExit() || choice != ReadStrictChoice() ||
-                 (choice == "clash" && endpoint != ReadClashEndpoint()));
+            bool switching = !stop && !recover && previousOwner > 0;
             routeBusy = true;
             routeRevision++;
             CancelExitProbe();
             operationTime.Restart();
             statusTimer.Interval = 250;
-            stage = stop ? "正在停止服务" : recover ? "正在恢复原线路" : switching ? "正在切换线路" : "正在校验配置并启动服务";
+            string candidate = (choice == "wanda" ? "Wanda" : "Clash") +
+                (selected == "ssh" ? " → 212（SSH 22）" : " → 192");
+            stage = stop ? "正在停止服务" : recover ? "正在恢复原线路" : "试连并验证 " + candidate;
             appConnectionLabel.Text = "上次应用检查结果已清除，需重新核对本机连接。";
             appConnectionLabel.ForeColor = Gray;
             measurement = null;
             edgeVerifiedKey = null;
             if (stop) edgeLease.SetEnabled(false);
-            resultLabel.Text = stop ? "停止后保留应用隔离设置。" : "服务就绪后将核对出口 IP，不自动切换线路。";
+            resultLabel.Text = stop ? "停止后保留应用隔离设置。" : recover ? "正在重建原线路。" :
+                "使用独立端口核对公网 IP，通过后才应用。";
             resultLabel.ForeColor = Gray;
             RefreshStatus();
             bool applied = false;
@@ -129,9 +130,16 @@ namespace GermanyProxyManager
                 resultLabel.Text = stop ? "已停止。系统代理保持不变。" :
                     String.Format("{0}，耗时 {1:0.00} 秒。出口验证结果见上方。",
                         recover ? "已重建原线路" : previousOwner == CoreOwner() ? "已切换" : "服务已启动", operationTime.Elapsed.TotalSeconds);
-            } catch {
+            } catch (Exception error) {
                 RestoreActiveChoice();
-                resultLabel.Text = stop ? "未能确认停止，请检查服务。" : "应用或校验失败。请核对上方目标与实测地址，未自动切换。";
+                bool retained = previousOwner > 0 && CoreOwner() == previousOwner && EnabledOnDisk()
+                    && error.Message.Contains("PREFLIGHT_");
+                string reason = error.Message.Contains("PREFLIGHT_UPSTREAM") ? "上游未启动或已变化" :
+                    error.Message.Contains("PREFLIGHT_IP_MISMATCH") ? "实测 IP 与所选出口不符" :
+                    error.Message.Contains("PREFLIGHT_UNREACHABLE") ? "未能验证出口" : "操作未完成";
+                resultLabel.Text = stop ? "未能确认停止，请检查服务。" :
+                    recover ? "未能恢复原线路，稍后复查。" : candidate + " " + reason +
+                    (retained ? "，保留原线路。" : "，请检查上方实际状态。");
                 resultLabel.ForeColor = Red;
             } finally {
                 routeBusy = false;
@@ -139,7 +147,7 @@ namespace GermanyProxyManager
                 statusTimer.Interval = 2000;
                 RefreshStatus();
             }
-            if (!stop && applied && !IsDisposed) StartBackgroundProbe();
+            if (!stop && (applied || (!recover && CoreOwner() > 0)) && !IsDisposed) StartBackgroundProbe();
         }
 
         private async Task CommitSelectionAsync()
@@ -162,11 +170,13 @@ namespace GermanyProxyManager
             int owner = CoreOwner();
             string choice = ReadStrictChoice();
             string current = ReadExit();
-            targetLabel.Text = current == "ssh" ? "目标   212.121.132.230   ·   NAS04  /  SSH" :
+            targetLabel.Text = current == "ssh" ? "目标   212.121.132.230   ·   NAS04  /  SSH 22" :
                 current == "vless" ? "目标   192.248.188.234   ·   Vultr 机房  /  " + transport : "无法识别当前目标";
             string upstream = choice == "wanda" ? "Wanda  127.0.0.1:7892" :
                 choice == "clash" ? "Clash  " + ReadClashEndpoint() : "上游未知";
-            routeLabel.Text = (owner > 0 ? "本机入口  127.0.0.1:18485     →     " : "上次选择    ") + upstream;
+            routeLabel.Text = (owner > 0 ? "入口 18485   →   " : "上次选择    ") + upstream +
+                (current == "ssh" ? "   →   SSH 22   →   NAS04" :
+                 current == "vless" ? "   →   " + transport + "   →   Vultr" : "");
             applyUpstreamButton.Text = owner > 0 ? "重新连接" : "开启落地";
             stopButton.Enabled = !routeBusy && (enabled || owner > 0);
             applyUpstreamButton.Enabled = advancedUpstreamButton.Enabled = upstreamChoiceBox.Enabled = exitChoiceBox.Enabled = !routeBusy;
