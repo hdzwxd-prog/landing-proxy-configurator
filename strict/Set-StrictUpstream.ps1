@@ -1,4 +1,4 @@
-param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager,[switch]$FastSwitch)
+param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager,[switch]$FastSwitch,[switch]$VultrSsh)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'RouteListener.ps1')
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
@@ -67,23 +67,33 @@ try {
             $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485 -or $config.'allow-lan' -or
             $config.'proxy-groups' -or $config.'proxy-providers' -or $config.listeners){throw 'Unexpected route structure'}
         if(!$ExitServer){$ExitServer=if($config.rules[0] -eq 'MATCH,Germany-SSH'){'ssh'}else{'vless'}}
-        $vless=@($config.proxies|Where-Object name -eq 'Germany-VLESS')[0]
-        if($vless.type -ne 'vless' -or $vless.server -ne '192.248.188.234' -or $vless.port -ne 443 -or $vless.'dialer-proxy' -ne 'STRICT-UPSTREAM'){throw 'Missing original VLESS definition'}
+        # The 0.7 UI uses Germany-VLESS as the stable Vultr exit ID, independent of transport.
+        $vultr=@($config.proxies|Where-Object name -eq 'Germany-VLESS')[0]
+        if($vultr.server -ne '192.248.188.234' -or $vultr.'dialer-proxy' -ne 'STRICT-UPSTREAM' -or
+            !(($vultr.type -eq 'vless' -and $vultr.port -eq 443) -or ($vultr.type -eq 'ssh' -and $vultr.port -eq 22))){throw 'Invalid Vultr definition'}
+        if($VultrSsh -and $ExitServer -ne 'vless'){throw 'Select Vultr before changing its transport'}
         $upstream=[pscustomobject]@{name='STRICT-UPSTREAM';type='http';server='127.0.0.1';port=$port}
-        $config.proxies=@($upstream,$vless)
+        $config.proxies=@($upstream,$vultr)
         $config.rules=@('MATCH,Germany-VLESS')
-        if($ExitServer -eq 'ssh'){
-            $identity=Join-Path $env:USERPROFILE '.ssh\id_rsa'
+        $identity=Join-Path $env:USERPROFILE '.ssh\id_rsa'
+        function New-PinnedSshNode($name,$address,$userName) {
             $known=Join-Path $env:USERPROFILE '.ssh\known_hosts'
             if(!(Test-Path -LiteralPath $identity -PathType Leaf)){throw 'SSH identity missing'}
-            $trusted=@(& "$env:WINDIR\System32\OpenSSH\ssh-keygen.exe" -F '212.121.132.230' -f $known |
+            $trusted=@(& "$env:WINDIR\System32\OpenSSH\ssh-keygen.exe" -F $address -f $known |
                 ForEach-Object {if($_ -match '^\S+\s+(ssh-ed25519\s+[A-Za-z0-9+/=]+)'){$Matches[1]}} | Sort-Object -Unique)
             if($trusted.Count -ne 1){throw 'Missing or ambiguous pinned SSH host key'}
-            $config.proxies+= [pscustomobject]@{
-                name='Germany-SSH';type='ssh';server='212.121.132.230';port=22;username='h50055690'
+            return [pscustomobject]@{
+                name=$name;type='ssh';server=$address;port=22;username=$userName
                 'private-key'=$identity;'host-key'=$trusted;'host-key-algorithms'=@('ssh-ed25519')
                 'dialer-proxy'='STRICT-UPSTREAM'
             }
+        }
+        $useVultrSsh=$VultrSsh -or $vultr.type -eq 'ssh'
+        if($useVultrSsh){
+            $config.proxies[1]=New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'
+        }
+        if($ExitServer -eq 'ssh'){
+            $config.proxies+= New-PinnedSshNode 'Germany-SSH' '212.121.132.230' 'h50055690'
             $config.rules=@('MATCH,Germany-SSH')
         }
         $hot=$listener -and $FastSwitch -and $config.'external-controller' -and $config.secret
@@ -114,7 +124,7 @@ try {
         }
         $savedPaths=$env:SAFE_PATHS
         try {
-            if($ExitServer -eq 'ssh'){$env:SAFE_PATHS=$identity}
+            if($ExitServer -eq 'ssh' -or $useVultrSsh){$env:SAFE_PATHS=$identity}
             & $exe -t -d $root -f $newPath *> $null
             if($LASTEXITCODE -ne 0){throw 'Candidate configuration rejected'}
         } finally {$env:SAFE_PATHS=$savedPaths}

@@ -7,16 +7,23 @@ $configPath=Join-Path $root 'config.json'
 $stamp=[IO.File]::GetLastWriteTimeUtc($configPath)
 $config=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 if(@($config.rules).Count -ne 1 -or $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485){throw 'Unexpected route'}
-$ssh=$config.rules[0] -eq 'MATCH,Germany-SSH'
-if($ssh){
+$nas=$config.rules[0] -eq 'MATCH,Germany-SSH'
+if($nas){
     $expected=@('212.121.132.230')
-    $identity=Join-Path $env:USERPROFILE '.ssh\id_rsa'
-    $node=@($config.proxies|Where-Object name -eq 'Germany-SSH')[0]
-    if($node.type -ne 'ssh' -or $node.server -ne $expected[0] -or $node.port -ne 22 -or !$node.'host-key' -or
-       $node.'private-key' -ne $identity -or $node.'dialer-proxy' -ne 'STRICT-UPSTREAM'){throw 'Invalid SSH route'}
 } elseif($config.rules[0] -eq 'MATCH,Germany-VLESS'){
     $expected=@('192.248.188.234','2a05:f480:1800:2d04:5400:5ff:fe92:1848')
 } else {throw 'Unexpected exit rule'}
+$nodes=@($config.proxies|Where-Object name -eq $config.rules[0].Substring(6))
+$node=$nodes[0]
+if($nodes.Count -ne 1 -or $node.server -ne $expected[0] -or $node.'dialer-proxy' -ne 'STRICT-UPSTREAM'){throw 'Invalid exit destination'}
+$ssh=$node.type -eq 'ssh'
+if($ssh){
+    $identity=Join-Path $env:USERPROFILE '.ssh\id_rsa'
+    $login=if($nas){'h50055690'}else{'root'}
+    if($node.username -ne $login -or $node.port -ne 22 -or @($node.'host-key').Count -ne 1 -or
+       @($node.'host-key')[0] -notmatch '^ssh-ed25519 [A-Za-z0-9+/=]+$' -or
+       $node.'private-key' -ne $identity){throw 'Invalid SSH route'}
+} elseif($nas -or $node.type -ne 'vless' -or $node.port -ne 443){throw 'Invalid exit transport'}
 $listener=Get-RouteListener 18485
 if($listener) {
     $owner=Get-Process -Id $listener[0].OwningProcess -ErrorAction Stop
