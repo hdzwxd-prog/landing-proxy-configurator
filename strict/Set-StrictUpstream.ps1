@@ -1,4 +1,4 @@
-param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager,[switch]$FastSwitch,[switch]$VultrSsh)
+param([ValidateSet('clash','wanda')][string]$Choice,[string]$Endpoint='127.0.0.1:7980',[switch]$Stop,[ValidateSet('vless','ssh')][string]$ExitServer,[switch]$VerifyInManager,[switch]$FastSwitch,[switch]$VultrSsh,[switch]$VultrVless)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'RouteListener.ps1')
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
@@ -72,7 +72,8 @@ try {
         $vultr=@($config.proxies|Where-Object name -eq 'Germany-VLESS')[0]
         if($vultr.server -ne '192.248.188.234' -or $vultr.'dialer-proxy' -ne 'STRICT-UPSTREAM' -or
             !(($vultr.type -eq 'vless' -and $vultr.port -eq 443) -or ($vultr.type -eq 'ssh' -and $vultr.port -eq 22))){throw 'Invalid Vultr definition'}
-        if($VultrSsh -and $ExitServer -ne 'vless'){throw 'Select Vultr before changing its transport'}
+        if(($VultrSsh -or $VultrVless) -and $ExitServer -ne 'vless'){throw 'Select Vultr before changing its transport'}
+        if($VultrSsh -and $VultrVless){throw 'Specify only one transport'}
         $upstream=[pscustomobject]@{name='STRICT-UPSTREAM';type='http';server='127.0.0.1';port=$port}
         $config.proxies=@($upstream,$vultr)
         $config.rules=@('MATCH,Germany-VLESS')
@@ -89,7 +90,7 @@ try {
                 'dialer-proxy'='STRICT-UPSTREAM'
             }
         }
-        $useVultrSsh=$VultrSsh -or $vultr.type -eq 'ssh'
+        $useVultrSsh=!$VultrVless -and ($VultrSsh -or $vultr.type -eq 'ssh')
         if($useVultrSsh){
             $config.proxies[1]=New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'
         }
@@ -102,8 +103,9 @@ try {
         if($ExitServer -eq 'ssh'){
             $config.proxies[2]=Select-VerifiedNode $root $upstream @($config.proxies[2])
         } else {
-            $sshNode=New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'
+            $sshNode=if(!$VultrVless){New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'}
             $tlsNode=if(!$VultrSsh){Get-VultrTlsNode $vultr $root}
+            if($VultrVless -and !$tlsNode){throw 'VLESS profile unavailable'}
             $options=if($Choice -eq 'clash'){@($tlsNode,$sshNode)}else{@($sshNode,$tlsNode)}
             $config.proxies[1]=Select-VerifiedNode $root $upstream $options
             $useVultrSsh=$config.proxies[1].type -eq 'ssh'

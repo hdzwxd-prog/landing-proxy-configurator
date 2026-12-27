@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
-using System.Net.Cache;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Threading;
@@ -129,26 +128,24 @@ namespace GermanyProxyManager
                 } else if (!matched) {
                     resultLabel.ForeColor = Orange;
                     resultLabel.Text = !result.Unreachable ? "出口未确认，保留原设置，稍后复测。" :
-                        health.Failures == 1 ? "首次失败，6 秒后再测。当前连接保留。" :
-                        "出口未验证，15 秒后复测。重连尝试有冷却时间。";
+                        health.Failures == 1 ? "首次超时，3 秒后复测。当前连接保留。" :
+                        "连续超时，6 秒后复测。仅在同线路试连成功后重建。";
                 }
                 if (retry) {
-                    stage = "验证同一出口能否重新连接";
-                    resultLabel.Text = "连续检测失败，正在试连原线路。";
-                    bool fresh = await Task.Run(() => CheckFreshSession(target,stamp,probe.Token));
+                    stage = "同时复查原连接和同线路新连接";
+                    resultLabel.Text = "仅在原连接仍不可用且新连接出口匹配时重建。";
+                    var trial = Task.Run(() => CheckFreshSession(target,stamp,probe.Token));
+                    var recheck = Task.Run(() => CheckExit(18485,Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                    await Task.WhenAll(trial,recheck);
                     if (probe.IsCancellationRequested || route != RouteKey()) return;
-                    if (fresh) {
-                        stage = "新连接验证通过，复查原连接";
-                        result = await Task.Run(() => CheckExit(18485,Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
-                        if (probe.IsCancellationRequested || route != RouteKey()) return;
-                        rebuild = result.Unreachable;
-                        if (!rebuild) {
-                            matched = MatchesServer(result.Address,target);
-                            health.Record(route,DateTime.UtcNow,matched,false);
-                            resultLabel.Text = matched ? "原线路已恢复，取消重连。" : "实测与目标不符，暂停自动重连。";
-                            resultLabel.ForeColor = matched ? Green : Red;
-                        }
-                    } else {
+                    result = recheck.Result;
+                    rebuild = health.ConfirmRepair(route,DateTime.UtcNow,trial.Result,result.Unreachable);
+                    if (!result.Unreachable) {
+                        matched = MatchesServer(result.Address,target);
+                        health.Record(route,DateTime.UtcNow,matched,false);
+                        resultLabel.Text = matched ? "原线路已恢复，取消重连。" : "无法确认原出口，暂停自动重连。";
+                        resultLabel.ForeColor = matched ? Green : Red;
+                    } else if (!trial.Result) {
                         resultLabel.Text = "原连接和同线路试连都未通过，保留当前线路，继续检测。";
                     }
                 }
@@ -183,42 +180,73 @@ namespace GermanyProxyManager
             int owner = ListenerOwner(port, program);
             if (owner == 0) return new ExitMeasurement(route, null, "无法核实入口进程");
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            var proxy = new WebProxy("http://127.0.0.1:" + port, false);
-            bool siteResponded = false;
-            foreach (string url in new[] { "https://api.ipify.org", "https://ipinfo.io/ip" }) {
-                try {
-                    cancellation.ThrowIfCancellationRequested();
-                    var request = (HttpWebRequest)WebRequest.Create(url);
-                    request.Proxy = proxy;
-                    request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
-                    request.AllowAutoRedirect = false;
-                    request.KeepAlive = false;
-                    request.Timeout = request.ReadWriteTimeout = 8000;
-                    request.UserAgent = "LandingProxyConfigurator/0.9";
-                    using (cancellation.Register(request.Abort))
-                    using (var response = (HttpWebResponse)request.GetResponse())
-                    using (var reader = new StreamReader(response.GetResponseStream())) {
-                        IPAddress ip;
-                        siteResponded = true;
-                        if (response.StatusCode != HttpStatusCode.OK ||
-                            !IPAddress.TryParse(reader.ReadToEnd().Trim(), out ip)) continue;
-                        if (ListenerOwner(port, program) != owner)
-                            return new ExitMeasurement(route, null, "入口已变化，请重测");
-                        return new ExitMeasurement(route, ip.ToString(), null);
-                    }
+            using (var pair = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+                var token = pair.Token;
+                var primary = Task.Run(() => QuerySite("https://api.ipify.org",port,program,owner,route,token));
+                // Avoid doubling normal traffic. A slow primary need not consume both timeouts.
+                if (primary.Wait(2000,cancellation) && primary.Result.Address != null)
+                    return primary.Result;
+                var backup = Task.Run(() => QuerySite("https://ipinfo.io/ip",port,program,owner,route,token));
+                var first = Task.WhenAny(primary,backup).GetAwaiter().GetResult();
+                var second = first == primary ? backup : primary;
+                if (first.Result.Address != null) {
+                    pair.Cancel();
+                    try { second.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+                    return first.Result;
                 }
-                catch (WebException ex) {
-                    if (ex.Response != null) {
-                        using (ex.Response) {
-                            var response = ex.Response as HttpWebResponse;
-                            if (response != null && (int)response.StatusCode == 429) siteResponded = true;
-                        }
-                    }
-                }
-                catch (IOException) { }
+                var other = second.GetAwaiter().GetResult();
+                cancellation.ThrowIfCancellationRequested();
+                if (other.Address != null || !other.Unreachable) return other;
+                return first.Result;
             }
-            if (siteResponded) return new ExitMeasurement(route,null,"查询站限流或返回异常，出口待确认");
-            return new ExitMeasurement(route, null, "两个查询站均未测得出口，正在复查", true);
+        }
+
+        private static ExitMeasurement QuerySite(string url,int port,string program,int owner,string route,CancellationToken cancellation)
+        {
+            if (ListenerOwner(port,program) != owner)
+                return new ExitMeasurement(route,null,"入口已变化，请重测");
+            // The framework's HTTPS CONNECT can outlive Timeout. Bound the entire probe, including CONNECT.
+            string curl = Path.Combine(Environment.SystemDirectory,"curl.exe");
+            string arguments = "-q --silent --proxy http://127.0.0.1:" + port +
+                " --noproxy \"\" --connect-timeout 7 --max-time 8 --max-filesize 256" +
+                " --proto =https --user-agent LandingProxyConfigurator/0.10 --write-out \"\\n%{http_code}\" " + url;
+            var info = new ProcessStartInfo(curl,arguments) {
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
+                RedirectStandardError=true,RedirectStandardInput=true
+            };
+            info.EnvironmentVariables.Remove("NO_PROXY");
+            cancellation.ThrowIfCancellationRequested();
+            using (var request = Process.Start(info)) {
+                request.StandardInput.Close();
+                var output = request.StandardOutput.ReadToEndAsync();
+                request.BeginErrorReadLine();
+                using (cancellation.Register(() => StopProbe(request))) {
+                    if (!request.WaitForExit(9000)) {
+                        StopProbe(request);
+                        return new ExitMeasurement(route,null,"查询超时",true);
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    if (ListenerOwner(port,program) != owner)
+                        return new ExitMeasurement(route,null,"入口已变化，请重测");
+                    if (!output.Wait(500)) return new ExitMeasurement(route,null,"未收到查询结果");
+                    string[] lines = output.Result.Trim().Split('\n');
+                    string status = lines[lines.Length-1].Trim();
+                    IPAddress ip;
+                    if (request.ExitCode == 0 && lines.Length == 2 && status == "200" &&
+                        IPAddress.TryParse(lines[0].Trim(),out ip))
+                        return new ExitMeasurement(route,ip.ToString(),null);
+                    if (status == "429" || status == "200" || request.ExitCode == 0)
+                        return new ExitMeasurement(route,null,"查询站限流或返回异常，出口待确认");
+                    return new ExitMeasurement(route,null,"两个查询站均未测得出口，正在复查",true);
+                }
+            }
+        }
+
+        private static void StopProbe(Process request)
+        {
+            try { if (!request.HasExited) request.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
         }
 
         // Windows IPv4 TCP_TABLE_OWNER_PID_LISTENER. Only accept the configured loopback listener.

@@ -16,6 +16,7 @@ namespace GermanyProxyManager
         internal int Attempts { get; private set; }
         internal DateTime NextCheck { get; private set; }
         internal DateTime NextRepair { get; private set; }
+        internal DateTime NextTrial { get; private set; }
         internal string Key { get; private set; }
         private int successes;
 
@@ -24,6 +25,7 @@ namespace GermanyProxyManager
             Key = key;
             Failures = successes = 0;
             NextCheck = DateTime.MinValue;
+            NextTrial = DateTime.MinValue;
             if (!preserveBackoff) { Attempts = 0; NextRepair = DateTime.MinValue; }
         }
 
@@ -32,15 +34,25 @@ namespace GermanyProxyManager
             if (Key != key) Reset(key, false);
             if (matched) {
                 Failures = 0;
-                NextCheck = now.AddSeconds(30);
+                NextTrial = DateTime.MinValue;
+                NextCheck = now.AddSeconds(Attempts > 0 && successes < 2 ? 6 : 20);
                 if (++successes >= 3) { Attempts = 0; NextRepair = DateTime.MinValue; }
                 return false;
             }
             successes = 0;
             Failures = timedOut ? Failures + 1 : 0;
-            NextCheck = now.AddSeconds(Failures == 1 ? 6 : 15);
-            if (Failures < 2 || now < NextRepair) return false;
-            NextRepair = now.AddSeconds(Math.Min(300, 60 << Math.Min(Attempts, 3)));
+            NextCheck = now.AddSeconds(Failures == 1 ? 3 : 6);
+            if (Failures < 2 || now < NextTrial || now < NextRepair) return false;
+            NextTrial = now.AddSeconds(15);
+            return true;
+        }
+
+        // Trial failures never consume the restart budget.
+        internal bool ConfirmRepair(string key, DateTime now, bool freshVerified, bool originalUnreachable)
+        {
+            if (Key != key || Failures < 2 || !freshVerified || !originalUnreachable || now < NextRepair)
+                return false;
+            NextRepair = now.AddSeconds(Attempts == 0 ? 30 : 60);
             Attempts++;
             return true;
         }

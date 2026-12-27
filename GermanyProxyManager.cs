@@ -94,7 +94,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.9";
+            Text = "落地代理配置器 · 0.10";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -328,7 +328,7 @@ namespace GermanyProxyManager
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
                         ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
                         exitText=exitLabel.Text, route=routeLabel.Text, target=targetLabel.Text,
-                        version="0.9", healthFailures=health.Failures, repairAttempts=health.Attempts,
+                        version="0.10", healthFailures=health.Failures, repairAttempts=health.Attempts,
                         detail=resultLabel.Text, verified=ExitVerified(), checking=testing, busy=routeBusy
                     });
                 }));

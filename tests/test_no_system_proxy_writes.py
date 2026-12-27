@@ -44,7 +44,10 @@ class Boundaries(unittest.TestCase):
         self.assertIn("StartBackgroundProbe();", panel)
         self.assertNotIn("await TestExitAsync", panel)
         self.assertIn("if (activeProbe == probe)", check)
-        self.assertIn("cancellation.Register(request.Abort)", check)
+        self.assertIn("cancellation.Register(() => StopProbe(request))", check)
+        self.assertIn("request.WaitForExit(9000)", check)
+        self.assertIn("--proxy http://127.0.0.1:", check)
+        self.assertIn('info.EnvironmentVariables.Remove("NO_PROXY")', check)
         self.assertIn("exitChoiceBox.Enabled = !routeBusy;", panel)
 
     def test_controller_is_scoped_to_the_local_core(self):

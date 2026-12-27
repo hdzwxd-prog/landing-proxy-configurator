@@ -9,27 +9,47 @@ function Check-Round($route,$time,$match,$fault,$expected){
     $actual=$health.GetMethod('Record',$flags).Invoke($policy,@($route,$now.AddSeconds($time),$match,$fault))
     if($actual -ne $expected){throw "Policy mismatch at $time"}
 }
+function Check-Decision($route,$time,$fresh,$down,$expected){
+    $actual=$health.GetMethod('ConfirmRepair',$flags).Invoke($policy,@($route,$now.AddSeconds($time),$fresh,$down))
+    if($actual -ne $expected){throw "Repair mismatch at $time"}
+}
+function Assert-Field($name,$expected){
+    if($health.GetProperty($name,$flags).GetValue($policy,$null) -ne $expected){throw "Unexpected $name"}
+}
 Check-Round A 0 $true $false $false
-if($health.GetProperty('NextCheck',$flags).GetValue($policy,$null) -ne $now.AddSeconds(30)){throw 'Probe period'}
-Check-Round A 30 $false $true $false
-Check-Round A 36 $true $false $false
-Check-Round A 66 $false $true $false
-Check-Round B 72 $false $true $false
-Check-Round B 78 $false $true $true
-Check-Round B 93 $false $true $false
+Assert-Field NextCheck ($now.AddSeconds(20))
+Check-Round A 20 $false $true $false
+Assert-Field NextCheck ($now.AddSeconds(23))
+Check-Round A 23 $true $false $false
+Check-Round A 43 $false $true $false
+Check-Round B 46 $false $true $false
+foreach($time in 49,64,79,94,109){
+    Check-Round B $time $false $true $true
+    Check-Decision B $time $false $true $false
+    Assert-Field Attempts 0
+    Check-Round B ($time+6) $false $true $false
+}
+Check-Round B 124 $false $true $true
+Check-Decision A 125 $true $true $false
+Check-Decision B 125 $true $false $false
+Check-Decision B 125 $true $true $true
+Assert-Field Attempts 1
+Assert-Field NextRepair ($now.AddSeconds(155))
 $health.GetMethod('Reset',$flags).Invoke($policy,@('B2',$true))
-Check-Round B2 99 $false $true $false
-Check-Round B2 105 $false $true $false
-Check-Round B2 140 $false $true $true
-Check-Round B2 205 $false $true $false
-Check-Round B2 220 $true $false $false
-Check-Round B2 250 $true $false $false
-Check-Round B2 280 $true $false $false
-Check-Round B2 310 $false $true $false
-Check-Round B2 316 $false $false $false
-Check-Round B2 330 $false $true $false
-Check-Round B2 336 $false $true $true
-'PASS: two rounds, transient recovery, stale route, cooldown, success reset and mismatched IP'
+Check-Round B2 127 $true $false $false
+Assert-Field NextCheck ($now.AddSeconds(133))
+Check-Round B2 133 $false $true $false
+Check-Round B2 136 $false $true $false
+Check-Decision B2 136 $true $true $false
+Check-Round B2 155 $false $true $true
+Check-Decision B2 156 $true $true $true
+Assert-Field NextRepair ($now.AddSeconds(216))
+foreach($time in 160,166,172){Check-Round B2 $time $true $false $false}
+Assert-Field Attempts 0
+Check-Round B2 192 $false $true $false
+Check-Round B2 195 $false $false $false
+Check-Decision B2 195 $true $true $false
+'PASS: independent trial/restart budgets, transient failures, stale routes, recovery and mismatch'
 
 $work=Join-Path $env:TEMP ('landing-repair-test-'+[guid]::NewGuid().ToString('N'))
 $saved=$env:USERPROFILE
