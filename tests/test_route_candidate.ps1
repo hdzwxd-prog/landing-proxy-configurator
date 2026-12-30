@@ -16,20 +16,21 @@ function Get-RouteListener($Port) {
     if($Port -ne 7980){throw 'Unexpected port'}
     [pscustomobject]@{OwningProcess=$script:owner}
 }
+function Test-DestinationBinding($Source,$Target){return ($case -ne 'dns' -or $Target.type -ne 'vless')}
 function Test-RouteCandidate($Directory,$Source,$Target){
     $script:attempts+=$Target.type
     if($case -eq 'mismatch'){throw 'PREFLIGHT_IP_MISMATCH'}
     if($case -eq 'replaced'){$script:owner=13}
     return $Target.type -eq 'ssh' -and $case -ne 'unreachable'
 }
-foreach($case in 'alternate','mismatch','replaced','unreachable'){
+foreach($case in 'alternate','mismatch','replaced','unreachable','dns'){
     $script:owner=12
     $script:attempts=@()
-    $options=if($case -eq 'unreachable'){@($nas)}else{@($safe,$ssh)}
+    $options=if($case -eq 'dns'){@($safe)}elseif($case -eq 'unreachable'){@($nas)}else{@($safe,$ssh)}
     $result=try{(Select-VerifiedNode '.' $source $options).type}catch{$_.Exception.Message}
-    $expected=@{alternate='ssh';mismatch='PREFLIGHT_IP_MISMATCH';replaced='PREFLIGHT_UPSTREAM';unreachable='PREFLIGHT_UNREACHABLE'}
+    $expected=@{dns='PREFLIGHT_DNS';alternate='ssh';mismatch='PREFLIGHT_IP_MISMATCH';replaced='PREFLIGHT_UPSTREAM';unreachable='PREFLIGHT_UNREACHABLE'}
     if($result -ne $expected[$case]){throw "Unexpected outcome $case $result"}
-    $order=@{alternate='vless,ssh';mismatch='vless';replaced='vless,ssh';unreachable='ssh'}
+    $order=@{dns='';alternate='vless,ssh';mismatch='vless';replaced='vless,ssh';unreachable='ssh'}
     if(($script:attempts -join ',') -ne $order[$case]){throw "Unexpected attempts $case"}
 }
 'PASS: TLS validation, same-server transport, mismatch, changed upstream and unavailable NAS'

@@ -18,14 +18,16 @@ namespace GermanyProxyManager
             internal readonly string Address;
             internal readonly string Error;
             internal readonly bool Unreachable;
+            internal readonly Fault Failure;
             internal readonly DateTime CheckedAt = DateTime.Now;
 
-            internal ExitMeasurement(string route, string address, string error, bool unreachable = false)
+            internal ExitMeasurement(string route, string address, string error, bool unreachable = false, Fault failure = Fault.None)
             {
                 Route = route;
                 Address = address;
                 Error = error;
                 Unreachable = unreachable;
+                Failure = failure==Fault.None && error!=null ? Fault.Unknown : failure;
             }
 
             internal bool Fresh {
@@ -55,7 +57,8 @@ namespace GermanyProxyManager
 
         private static string RouteKey()
         {
-            return CoreOwner() + "|" + ReadExit() + "|" + EnabledOnDisk() + "|" + ReadStrictChoice() + "|" + ReadClashEndpoint() + "|" + ConfigStamp();
+            var route=Current();
+            return CoreOwner()+"|"+route.Tag+"|"+EnabledOnDisk()+"|"+route.Stamp;
         }
 
         private static bool MatchesLanding(string ip)
@@ -74,8 +77,7 @@ namespace GermanyProxyManager
 
         private bool ExitVerified()
         {
-            return measurement != null && measurement.Fresh && measurement.Route == RouteKey() &&
-                EnabledOnDisk() && CoreOwner() > 0 && MatchesLanding(measurement.Address);
+            return State()==Phase.Verified;
         }
 
         private async void RefreshIfStale()
@@ -97,7 +99,7 @@ namespace GermanyProxyManager
 
         private async Task TestExitAsync()
         {
-            if (testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
+            if (Blocked || testing || routeBusy || allowExit || !EnabledOnDisk() || CoreOwner() == 0) return;
             string route = RouteKey();
             string target = ReadExit();
             long stamp = ConfigStamp();
@@ -113,32 +115,35 @@ namespace GermanyProxyManager
             RefreshStatus();
             ExitMeasurement result = null;
             try {
-                string choice = ReadStrictChoice();
-                int upstreamPort = choice == "wanda" ? 7892 : ParseEndpointPort(ReadClashEndpoint());
-                if ((choice == "wanda" || choice == "clash") && !IsListening(upstreamPort))
-                    result = new ExitMeasurement(route,null,(choice == "wanda" ? "Wanda " : "Clash ") + upstreamPort + " 未监听，等待恢复");
+                var profile=Current();
+                if(!profile.Valid)
+                    result=new ExitMeasurement(route,null,"无法读取有效配置",false,Fault.Unknown);
+                else if(!IsListening(profile.Port))
+                    result=new ExitMeasurement(route,null,profile.Source+" "+profile.Port+" 未监听，等待恢复",false,Fault.Upstream);
                 else
-                    result = await Task.Run(() => CheckExit(18485, Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                    result=await Task.Run(()=>InspectExit(profile,owner,route,probe.Token));
                 if (probe.IsCancellationRequested || route != RouteKey()) return;
+                if(await GuardResultAsync(result,owner,stamp,target))return;
                 bool matched = MatchesServer(result.Address,target);
                 bool retry = health.Record(route,DateTime.UtcNow,matched,result.Unreachable);
-                if (matched && wasFailing) {
+                if (matched && wasFailing && !staged && lastAttempt=="") {
                     resultLabel.Text = "原线路已恢复，出口验证通过。";
                     resultLabel.ForeColor = Green;
-                } else if (!matched) {
+                } else if (!matched && !staged) {
                     resultLabel.ForeColor = Orange;
-                    resultLabel.Text = !result.Unreachable ? "出口未确认，保留原设置，稍后复测。" :
+                    resultLabel.Text = result.Failure==Fault.Upstream ? "等待所选上游，不自动切换。" : !result.Unreachable ? "出口未确认，保留原设置，稍后复测。" :
                         health.Failures == 1 ? "首次超时，3 秒后复测。当前连接保留。" :
                         "连续超时，6 秒后复测。仅在同线路试连成功后重建。";
                 }
-                if (retry) {
+                if (retry && !staged) {
                     stage = "同时复查原连接和同线路新连接";
                     resultLabel.Text = "仅在原连接仍不可用且新连接出口匹配时重建。";
                     var trial = Task.Run(() => CheckFreshSession(target,stamp,probe.Token));
-                    var recheck = Task.Run(() => CheckExit(18485,Path.Combine(StrictDir,"strict-germany-core.exe"),route,probe.Token));
+                    var recheck = Task.Run(() => InspectExit(profile,owner,route,probe.Token));
                     await Task.WhenAll(trial,recheck);
                     if (probe.IsCancellationRequested || route != RouteKey()) return;
                     result = recheck.Result;
+                    if(await GuardResultAsync(result,owner,stamp,target))return;
                     rebuild = health.ConfirmRepair(route,DateTime.UtcNow,trial.Result,result.Unreachable);
                     if (!result.Unreachable) {
                         matched = MatchesServer(result.Address,target);
@@ -171,14 +176,60 @@ namespace GermanyProxyManager
                 }
                 probe.Dispose();
             }
-            if (rebuild && !IsDisposed && !allowExit && route == RouteKey() && stamp == ConfigStamp())
+            if (rebuild && !staged && !IsDisposed && !allowExit && route == RouteKey() && stamp == ConfigStamp())
                 await ChangeRouteAsync(false,true,owner,stamp);
+        }
+
+        private static ExitMeasurement InspectExit(RouteProfile profile,int owner,string route,CancellationToken token)
+        {
+            var failure=InspectRule(profile,owner);
+            if(failure!=Fault.None)return new ExitMeasurement(route,null,
+                failure==Fault.Policy?"转发规则与配置不符":"控制接口未确认，暂不判定出口",false,failure);
+            return CheckExit(18485,Path.Combine(StrictDir,"strict-germany-core.exe"),route,token);
+        }
+        private async Task<bool> GuardResultAsync(ExitMeasurement result,int owner,long stamp,string target)
+        {
+            bool wrong=result.Address!=null && !MatchesServer(result.Address,target);
+            var fault=wrong?Fault.Address:result.Failure;
+            history.Add(EventKind.Probe,Current(),fault,result.Address);
+            if(!wrong && fault!=Fault.Policy)return false;
+            await BlockUnexpectedAsync(owner,stamp,new ExitMeasurement(result.Route,result.Address,"出口或规则异常",false,fault));
+            return true;
+        }
+
+        private async Task RecoverMissingAsync()
+        {
+            if(Blocked || routeBusy || testing || allowExit || !EnabledOnDisk() || CoreOwner()!=0 ||
+                IsListening(18485) || !Current().Valid || staged)return;
+            string route=RouteKey();
+            string target=ReadExit();
+            long stamp=ConfigStamp();
+            var probe=new CancellationTokenSource();
+            activeProbe=probe;
+            operationTime.Restart();
+            stage="入口已断开，独立验证原线路";
+            bool ok=false;
+            try {
+                ok=await Task.Run(()=>CheckFreshSession(target,stamp,probe.Token));
+                if(probe.IsCancellationRequested || route!=RouteKey())return;
+                history.Add(EventKind.Restart,Current(),ok?Fault.None:Fault.Transport);
+                if(!ok){
+                    resultLabel.Text="原线路未通过试连，保持断开，稍后复查。";
+                    resultLabel.ForeColor=Orange;
+                }
+            } catch {ok=false;}
+            finally {
+                if(activeProbe==probe){activeProbe=null;operationTime.Stop();}
+                probe.Dispose();
+            }
+            if(ok && !allowExit && !Blocked && !staged && !routeBusy && route==RouteKey())
+                await ChangeRouteAsync(false,true,0,stamp);
         }
 
         private static ExitMeasurement CheckExit(int port, string program, string route, CancellationToken cancellation)
         {
             int owner = ListenerOwner(port, program);
-            if (owner == 0) return new ExitMeasurement(route, null, "无法核实入口进程");
+            if (owner == 0) return new ExitMeasurement(route, null, "无法核实入口进程",false,Fault.Listener);
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             using (var pair = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                 var token = pair.Token;
@@ -191,7 +242,11 @@ namespace GermanyProxyManager
                 var second = first == primary ? backup : primary;
                 if (first.Result.Address != null) {
                     pair.Cancel();
-                    try { second.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+                    try {
+                        var completed=second.GetAwaiter().GetResult();
+                        if(completed.Address!=null && !MatchesServer(completed.Address,route=="ssh"?"ssh":route=="vless"?"vless":ReadExit()))
+                            return completed;
+                    } catch (OperationCanceledException) { }
                     return first.Result;
                 }
                 var other = second.GetAwaiter().GetResult();
@@ -204,12 +259,12 @@ namespace GermanyProxyManager
         private static ExitMeasurement QuerySite(string url,int port,string program,int owner,string route,CancellationToken cancellation)
         {
             if (ListenerOwner(port,program) != owner)
-                return new ExitMeasurement(route,null,"入口已变化，请重测");
+                return new ExitMeasurement(route,null,"入口已变化，请重测",false,Fault.Changed);
             // The framework's HTTPS CONNECT can outlive Timeout. Bound the entire probe, including CONNECT.
             string curl = Path.Combine(Environment.SystemDirectory,"curl.exe");
             string arguments = "-q --silent --proxy http://127.0.0.1:" + port +
                 " --noproxy \"\" --connect-timeout 7 --max-time 8 --max-filesize 256" +
-                " --proto =https --user-agent LandingProxyConfigurator/0.10 --write-out \"\\n%{http_code}\" " + url;
+                " --proto =https --user-agent LandingProxyConfigurator/1.0 --write-out \"\\n%{http_code}\" " + url;
             var info = new ProcessStartInfo(curl,arguments) {
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
                 RedirectStandardError=true,RedirectStandardInput=true
@@ -223,11 +278,11 @@ namespace GermanyProxyManager
                 using (cancellation.Register(() => StopProbe(request))) {
                     if (!request.WaitForExit(9000)) {
                         StopProbe(request);
-                        return new ExitMeasurement(route,null,"查询超时",true);
+                        return new ExitMeasurement(route,null,"查询超时",true,Fault.Timeout);
                     }
                     cancellation.ThrowIfCancellationRequested();
                     if (ListenerOwner(port,program) != owner)
-                        return new ExitMeasurement(route,null,"入口已变化，请重测");
+                        return new ExitMeasurement(route,null,"入口已变化，请重测",false,Fault.Changed);
                     if (!output.Wait(500)) return new ExitMeasurement(route,null,"未收到查询结果");
                     string[] lines = output.Result.Trim().Split('\n');
                     string status = lines[lines.Length-1].Trim();
@@ -236,8 +291,11 @@ namespace GermanyProxyManager
                         IPAddress.TryParse(lines[0].Trim(),out ip))
                         return new ExitMeasurement(route,ip.ToString(),null);
                     if (status == "429" || status == "200" || request.ExitCode == 0)
-                        return new ExitMeasurement(route,null,"查询站限流或返回异常，出口待确认");
-                    return new ExitMeasurement(route,null,"两个查询站均未测得出口，正在复查",true);
+                        return new ExitMeasurement(route,null,"查询站限流或返回异常，出口待确认",false,Fault.Site);
+                    if(request.ExitCode==28)return new ExitMeasurement(route,null,"连接或查询超时",true,Fault.Timeout);
+                    if(request.ExitCode==35 || request.ExitCode==56)return new ExitMeasurement(route,null,"隧道或 TLS 握手中断",true,Fault.Handshake);
+                    if(request.ExitCode==7)return new ExitMeasurement(route,null,"本机入口连接失败",true,Fault.Listener);
+                    return new ExitMeasurement(route,null,"查询失败，暂无法判断出口",false,Fault.Site);
                 }
             }
         }
@@ -286,12 +344,17 @@ namespace GermanyProxyManager
             if (measurement != null && measurement.Route != RouteKey()) measurement = null;
             Color color = Gray;
             string text;
-            if (routeBusy) text = ProgressText();
+            if (Blocked && !routeBusy) {
+                text=owner==0?"出口异常，入口已锁定。请手动验证后开启。":"出口异常，未能确认停用，请立即检查";
+                color=Red;
+            }
+            else if (routeBusy) text = ProgressText();
             else if (!EnabledOnDisk()) {
                 text = owner == 0 ? "落地已停止" : "入口仍在运行，请检查服务状态";
                 if (owner != 0) color = Red;
-            } else if (owner == 0) { text = "德国入口不可用或进程无法核实"; color = Red; }
+            } else if (owner == 0) { text = "入口已断开或进程无法核实"; color = Red; }
             else if (testing) text = ProgressText();
+            else if (!Current().Valid) { text="配置异常，请检查诊断报告"; color=Red; }
             else if (measurement == null) { text = "入口已启动，出口待检测"; color = Orange; }
             else {
                 string time = "    " + measurement.CheckedAt.ToString("HH:mm:ss");

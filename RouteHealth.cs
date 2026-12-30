@@ -68,8 +68,8 @@ namespace GermanyProxyManager
 
         private void CheckHealthIfDue()
         {
-            if (allowExit || routeBusy || testing || !EnabledOnDisk() || CoreOwner() == 0) return;
-            if (health.Key != RouteKey() || DateTime.UtcNow >= health.NextCheck)
+            if (Blocked || allowExit || routeBusy || testing || !EnabledOnDisk() || CoreOwner() == 0) return;
+            if (health.Key != RouteKey() || DateTime.UtcNow >= health.NextCheck || health.NextCheck > DateTime.UtcNow.AddSeconds(25))
                 StartBackgroundProbe();
         }
 
@@ -79,6 +79,7 @@ namespace GermanyProxyManager
             var json = new JavaScriptSerializer();
             var source = json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(StrictDir,"config.json")));
             if (stamp != ConfigStamp() || !EnabledOnDisk()) return false;
+            if (!Current().Valid) return false;
             var proxies = (System.Collections.ArrayList)source["proxies"];
             string nodeId = target == "ssh" ? "Germany-SSH" : "Germany-VLESS";
             string ip = target == "ssh" ? "212.121.132.230" : "192.248.188.234";

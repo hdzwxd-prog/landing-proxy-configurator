@@ -61,11 +61,11 @@ try {
         $endpointValue=if($Choice -eq 'wanda'){'127.0.0.1:7892'}else{$Endpoint.Trim()}
         if($endpointValue -notmatch '^127\.0\.0\.1:(\d+)$'){throw 'Only local HTTP/mixed upstreams are supported'}
         $port=[int]$Matches[1]
-        if($port -lt 1 -or $port -gt 65535 -or $port -in @(18484,18485,18583,18584,19090)){throw 'Invalid or recursive upstream port'}
+        if(($Choice -eq 'clash' -and $port -eq 7892) -or $port -lt 1 -or $port -gt 65535 -or $port -in @(18484,18485,18583,18584,19090)){throw 'Invalid or recursive upstream port'}
         $originalStamp=[IO.File]::GetLastWriteTimeUtc($path)
         $config=Get-Content $path -Raw | ConvertFrom-Json
         if(@($config.rules).Count -ne 1 -or $config.rules[0] -notin @('MATCH,Germany-VLESS','MATCH,Germany-SSH') -or
-            $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485 -or $config.'allow-lan' -or
+            $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485 -or $config.'allow-lan' -or $config.'bind-address' -ne '127.0.0.1' -or
             $config.'proxy-groups' -or $config.'proxy-providers' -or $config.listeners){throw 'Unexpected route structure'}
         if(!$ExitServer){$ExitServer=if($config.rules[0] -eq 'MATCH,Germany-SSH'){'ssh'}else{'vless'}}
         # The 0.7 UI uses Germany-VLESS as the stable Vultr exit ID, independent of transport.
@@ -103,8 +103,13 @@ try {
         if($ExitServer -eq 'ssh'){
             $config.proxies[2]=Select-VerifiedNode $root $upstream @($config.proxies[2])
         } else {
-            $sshNode=if(!$VultrVless){New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'}
-            $tlsNode=if(!$VultrSsh){Get-VultrTlsNode $vultr $root}
+            $sshNode=$tlsNode=$null
+            if(!$VultrVless){
+                try {$sshNode=New-PinnedSshNode 'Germany-VLESS' '192.248.188.234' 'root'} catch {if($VultrSsh){throw}}
+            }
+            if(!$VultrSsh){
+                try {$tlsNode=Get-VultrTlsNode $vultr $root} catch {if(!$sshNode){throw}}
+            }
             if($VultrVless -and !$tlsNode){throw 'VLESS profile unavailable'}
             $options=if($Choice -eq 'clash'){@($tlsNode,$sshNode)}else{@($sshNode,$tlsNode)}
             $config.proxies[1]=Select-VerifiedNode $root $upstream $options
@@ -122,12 +127,15 @@ try {
             try {
                 Invoke-RouteApi $config $p PUT 'configs?force=true' (@{path=$newPath}|ConvertTo-Json -Compress)
                 Invoke-RouteApi $config $p DELETE 'connections'
+                $runtime=Invoke-RouteApi $config $p GET 'configs'
+                if($runtime.mode -ne 'rule'){throw 'Unexpected runtime mode'}
                 $active=Invoke-RouteApi $config $p GET 'rules'
                 $expectedName=$config.rules[0].Substring(6)
-                if(@($active.rules).Count -ne 1 -or $active.rules[0].proxy -ne $expectedName -or
+                if(@($active.rules).Count -ne 1 -or $active.rules[0].type -ne 'Match' -or $active.rules[0].proxy -ne $expectedName -or
                    (Get-RouteListener 18485).OwningProcess -ne $p.Id){throw 'Config not active'}
                 [IO.File]::Replace($newPath,$path,($path+'.previous'))
                 Set-Content (Join-Path $root 'upstream-choice.txt') $Choice -Encoding ASCII
+                [IO.File]::Delete((Join-Path $root 'exit-blocked.txt'))
                 Set-Content (Join-Path $root 'enabled.txt') 'true' -Encoding ASCII
             } catch {
                 # Ambiguous cutover must not leave the old exit active.
@@ -145,13 +153,15 @@ try {
             if($LASTEXITCODE -ne 0){throw 'Candidate configuration rejected'}
         } finally {$env:SAFE_PATHS=$savedPaths}
     }
+    if($Stop){Set-Content (Join-Path $root 'enabled.txt') 'false' -Encoding ASCII}
     if($listener){
         Stop-Process -InputObject $p -ErrorAction Stop
         if(!$p.WaitForExit(5000)){throw 'Could not stop existing route'}
     }
-    if($Stop){Set-Content (Join-Path $root 'enabled.txt') 'false' -Encoding ASCII;Write-Output 'Germany-only stopped; Firefox and Claude remain network-restricted.';exit 0}
+    if($Stop){Write-Output 'Germany-only stopped; Firefox and Claude remain network-restricted.';exit 0}
     [IO.File]::Replace($newPath,$path,($path+'.previous'))
     Set-Content (Join-Path $root 'upstream-choice.txt') $Choice -Encoding ASCII
+    [IO.File]::Delete((Join-Path $root 'exit-blocked.txt'))
     Set-Content (Join-Path $root 'enabled.txt') 'true' -Encoding ASCII
     # Only the verified choice can reach application startup.
     & (Join-Path $root 'Start-StrictGermany.ps1') -VerifyInManager:$VerifyInManager

@@ -3,10 +3,17 @@ param([switch]$CheckOnly,[switch]$VerifyInManager)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:USERPROFILE '.ssh\GermanyRouter\StrictGermany'
 $exe=Join-Path $root 'strict-germany-core.exe'
+if((Test-Path -LiteralPath (Join-Path $root 'exit-blocked.txt')) -or
+   (Get-Content -LiteralPath (Join-Path $root 'enabled.txt') -Raw).Trim() -ne 'true'){throw 'Landing stopped or locked'}
 $configPath=Join-Path $root 'config.json'
 $stamp=[IO.File]::GetLastWriteTimeUtc($configPath)
 $config=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 if(@($config.rules).Count -ne 1 -or $config.mode -ne 'rule' -or $config.'mixed-port' -ne 18485){throw 'Unexpected route'}
+$up=@($config.proxies|Where-Object name -eq 'STRICT-UPSTREAM')
+if($config.'bind-address' -ne '127.0.0.1' -or $config.'allow-lan' -or $config.listeners -or
+   $config.'proxy-groups' -or $config.'proxy-providers' -or $up.Count -ne 1 -or
+   $up[0].type -ne 'http' -or $up[0].server -ne '127.0.0.1' -or $up[0].'dialer-proxy' -or
+   $up[0].port -lt 1 -or $up[0].port -gt 65535 -or $up[0].port -in @(18484,18485)){throw 'Invalid upstream'}
 $nas=$config.rules[0] -eq 'MATCH,Germany-SSH'
 if($nas){
     $expected=@('212.121.132.230')
@@ -31,6 +38,11 @@ if($listener) {
 } elseif($CheckOnly) {
     throw 'Germany entry 127.0.0.1:18485 is not running. Open Landing Proxy Configurator and enable the Claude/Firefox Germany route first. Login was not started; no ordinary proxy fallback.'
 } else {
+    if(!$ssh) {
+        . (Join-Path $root 'RouteCandidate.ps1')
+        $null=Get-VultrTlsNode $node $root
+        if(!(Test-DestinationBinding $up[0] $node)){throw 'PREFLIGHT_DNS'}
+    }
     foreach($name in @('core.out.log','core.err.log')) {
         $log=Join-Path $root $name
         if((Test-Path $log) -and (Get-Item $log).Length -gt 2MB){Move-Item $log ($log+'.previous') -Force}

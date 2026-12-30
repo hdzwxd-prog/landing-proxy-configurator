@@ -44,7 +44,7 @@ try {
         $state=(& $control -Action status)|ConvertFrom-Json
         if($state.ok){
             $edgeRequest=[bool]$state.requested
-            $health=$state | Select-Object version,route,target,exitText,verified,checking,healthFailures,repairAttempts,detail
+            $health=$state | Select-Object version,route,target,exitText,verified,checking,healthFailures,repairAttempts,detail,phase,lastAttempt,fault,journalError,coverage
         }
     }
 } catch { } # unavailable GUI is unknown, never a false claim of disabled routing
@@ -70,6 +70,12 @@ $report=[ordered]@{snapshot=$snapshot;findings=@(Get-LandingFindings ([pscustomo
   limits='只读快照，不访问外网或 Claude；无连接不等于健康。未读取密钥、订阅、Cookie、网页内容或完整命令行。'}
 $folder=Join-Path $env:LOCALAPPDATA 'LandingProxyConfigurator\Diagnostics'
 New-Item -ItemType Directory -Force -Path $folder|Out-Null
+$journal=Join-Path $folder 'routes.log'
+if($health -and $health.coverage){$report.findings=@($health.coverage)+@($report.findings)}
+if(Test-Path -LiteralPath $journal){
+    $report['events']=@(Get-Content -LiteralPath $journal -Tail 48 -Encoding UTF8 |
+        Where-Object {$_ -match '^[0-9TZ:.-]+ [A-Za-z]+ active=[a-zA-Z0-9?-]+ requested=[a-z0-9-]+ fault=[A-Za-z]+ ip=[0-9a-fx.:…-]+$'})
+}
 $path=Join-Path $folder ('network-'+(Get-Date -Format yyyyMMdd-HHmmss)+'.json')
 $report|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $path -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $folder 'latest.txt') -Value (@($report.findings)+@('报告：'+$path,$report.limits)) -Encoding UTF8

@@ -79,7 +79,42 @@ namespace GermanyProxyManager
         private string stagedClashEndpoint;
         private Button advancedUpstreamButton;
         private ComboBox upstreamChoiceBox, exitChoiceBox;
-        private Label targetLabel;
+        private Label targetLabel, coverageLabel;
+        private DateTime nextAudit;
+        private bool auditing;
+        private async void RefreshCoverage()
+        {
+            if (auditing || DateTime.UtcNow < nextAudit) return;
+            auditing=true;
+            string message="应用隔离尚未核实，请查看诊断。";
+            try {
+                message=await Task.Run(delegate {
+                    string file=Path.Combine(RouterDir,@"diagnostics\Test-ApplicationCoverage.ps1");
+                    var info=new ProcessStartInfo("powershell.exe","-NoProfile -NonInteractive -File \""+file+"\""){
+                        UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
+                    };
+                    using(var p=Process.Start(info)){
+                        p.StandardInput.Close(); p.BeginErrorReadLine();
+                        var result=p.StandardOutput.ReadToEndAsync();
+                        if(!p.WaitForExit(20000)){p.Kill();throw new TimeoutException();}
+                        var data=new System.Web.Script.Serialization.JavaScriptSerializer()
+                            .Deserialize<System.Collections.Generic.Dictionary<string,object>>(result.Result);
+                        int missing=(int)data["unrecorded"];
+                        return "Firefox "+((bool)data["firefox"]?"已配置":"待核对")+"   Claude 桌面 "+((bool)data["desktop"]?"已登记":"待核对")+
+                            "   CLI "+((bool)data["cli"]?"已登记":"待核对")+"   Code "+
+                            (missing<0?"待核对":missing==0?"已登记":"未登记 "+missing+" 项")+
+                            ((bool)data["live"]?"   过滤规则已核对":"   过滤规则未核实");
+                    }
+                });
+            } catch {} finally {
+                auditing=false;
+                nextAudit=DateTime.UtcNow.AddMinutes(5);
+                if(!IsDisposed && !allowExit){
+                    coverageLabel.Text=message;
+                    coverageLabel.ForeColor=message.Contains("未")||message.Contains("待核对")?Orange:Gray;
+                }
+            }
+        }
         private Button applyUpstreamButton;
         private bool routeBusy;
         private Timer statusTimer;
@@ -94,7 +129,7 @@ namespace GermanyProxyManager
 
         public MainForm()
         {
-            Text = "落地代理配置器 · 0.10";
+            Text = "落地代理配置器 · 1.0";
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(920, Math.Min(676, Screen.PrimaryScreen.WorkingArea.Height - 90));
             AutoScroll = true;
@@ -104,6 +139,7 @@ namespace GermanyProxyManager
             Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Regular, GraphicsUnit.Pixel);
 
             BuildUi();
+            RestoreActiveChoice();
             BuildTray();
             RefreshStatus();
             startInTray = Environment.GetCommandLineArgs().Any(
@@ -111,6 +147,7 @@ namespace GermanyProxyManager
             HandleCreated += async delegate {
                 if (edgeControl != null) return;
                 edgeControl = new EdgeSessionControl(HandleEdgeControl);
+                RefreshCoverage();
                 await TestExitAsync();
             };
 
@@ -125,7 +162,7 @@ namespace GermanyProxyManager
             statusTimer.Interval = 2000;
             statusTimer.Tick += delegate {
                 if (routeBusy || testing) UpdateProgress();
-                else { RefreshStatus(); CheckHealthIfDue(); }
+                else { RefreshStatus(); EnforceBlock(); CheckHealthIfDue(); RefreshCoverage(); }
             };
             statusTimer.Start();
         }
@@ -167,12 +204,12 @@ namespace GermanyProxyManager
             title.ForeColor = Color.White;
             title.Font = new Font(Font.FontFamily, 28, FontStyle.Bold, GraphicsUnit.Pixel);
             header.Controls.Add(title);
-            Line(header, "德国    /    手动选择出口", 562,30,330,32,18).ForeColor = Color.White;
+            Line(header, "单线路    /    手动切换", 562,30,330,32,18).ForeColor = Color.White;
             Controls.Add(header);
 
             Panel status = CreateCard(new Point(24,104), new Size(872,149));
             Controls.Add(status);
-            status.Controls.Add(CreateSectionTitle("德国出口", new Point(20,15)));
+            status.Controls.Add(CreateSectionTitle("当前线路", new Point(20,15)));
             targetLabel = Line(status,"",150,20,550,30,18);
             targetLabel.ForeColor = Navy;
             testButton = ActionButton(status,"检测出口",706,14,142,true);
@@ -182,8 +219,8 @@ namespace GermanyProxyManager
 
             Panel upstream = CreateCard(new Point(24,269), new Size(872,141));
             Controls.Add(upstream);
-            upstream.Controls.Add(CreateSectionTitle("上游代理", new Point(20,13)));
-            upstream.Controls.Add(CreateSectionTitle("出口服务器", new Point(320,13)));
+            upstream.Controls.Add(CreateSectionTitle("选择上游", new Point(20,13)));
+            upstream.Controls.Add(CreateSectionTitle("选择出口", new Point(320,13)));
             upstreamChoiceBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
                 Location = new Point(23,60), Width = 271 };
             upstream.Controls.Add(upstreamChoiceBox);
@@ -207,14 +244,13 @@ namespace GermanyProxyManager
             resultLabel = Line(upstream,"切换前先试连所选出口，验证失败保留原线路。",21,104,646,30,15);
 
             // Only a user selection changes the active route. Startup and refresh are read-only.
-            exitChoiceBox.SelectionChangeCommitted += async delegate { await CommitSelectionAsync(); };
-            upstreamChoiceBox.SelectionChangeCommitted += async delegate { await CommitSelectionAsync(); };
+            exitChoiceBox.SelectionChangeCommitted += delegate { StageSelection(); };
+            upstreamChoiceBox.SelectionChangeCommitted += delegate { StageSelection(); };
 
             Panel apps = CreateCard(new Point(24,426), new Size(872,194));
             Controls.Add(apps);
             apps.Controls.Add(CreateSectionTitle("应用接入",new Point(20,12)));
-            Line(apps,HasStrict ? "Firefox / Claude 使用同一入口。出口检测无法确认每个进程的连接。"
-                : "未找到应用隔离安装记录，请检查保护设置。",150,17,695,30).ForeColor = HasStrict ? Gray : Red;
+            coverageLabel=Line(apps,"正在核对应用配置和隔离记录…",145,17,706,35,15);
             edgeLandingCheck = new CheckBox { Text = "Edge 也使用此出口", AutoCheck = false,
                 Location = new Point(24,51), Size = new Size(205,34) };
             edgeLandingCheck.Click += async delegate { await SetEdgePolicyAsync(!edgeLandingCheck.Checked); };
@@ -249,7 +285,7 @@ namespace GermanyProxyManager
         private void RefreshEdgePolicy()
         {
             if (edgePolicyBusy || edgeLandingCheck == null) return;
-            if (!routeBusy && (!EnabledOnDisk() || CoreOwner() == 0)) edgeLease.SetEnabled(false);
+            if (!routeBusy && (Blocked || !EnabledOnDisk() || CoreOwner() == 0)) edgeLease.SetEnabled(false);
             edgeLandingCheck.Checked = edgeLease.Desired;
             edgeLandingCheck.Enabled = edgeLease.Desired || (!routeBusy && edgeLease.Accepted && ExitVerified());
             bool fresh = edgeVerifiedKey == EdgeRouteKey() && DateTime.UtcNow < edgeExpiry;
@@ -328,7 +364,9 @@ namespace GermanyProxyManager
                     return new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
                         ok=true, requested=edgeLease.Desired, accepted=edgeLease.Accepted, status=edgeLease.Status,
                         exitText=exitLabel.Text, route=routeLabel.Text, target=targetLabel.Text,
-                        version="0.10", healthFailures=health.Failures, repairAttempts=health.Attempts,
+                        version="1.0", healthFailures=health.Failures, repairAttempts=health.Attempts,
+                        coverage=coverageLabel.Text, phase=State().ToString(), lastAttempt=lastAttempt, journalError=history.Failed,
+                        fault=measurement==null?"":measurement.Failure.ToString(),
                         detail=resultLabel.Text, verified=ExitVerified(), checking=testing, busy=routeBusy
                     });
                 }));
@@ -455,8 +493,7 @@ namespace GermanyProxyManager
 
         private static int UpstreamChoiceIndex(string choice)
         {
-            if (choice == "wanda") return 1;
-            return 0;
+            return choice=="wanda" ? 1 : choice=="clash" ? 0 : -1;
         }
 
         private static string UpstreamChoiceFromIndex(int index)
@@ -498,8 +535,10 @@ namespace GermanyProxyManager
                         if (!value.StartsWith("127.0.0.1:", StringComparison.Ordinal) || port == 18485)
                             throw new InvalidOperationException("请填写本机上游接口 127.0.0.1:端口，不能使用落地自身端口。");
                         int selection = upstreamChoiceBox.SelectedIndex;
+                        if(ParseEndpointPort(value)==7892)throw new InvalidOperationException("7892 为 Wanda 端口");
                         stagedClashEndpoint = value;
                         UpdateUpstreamChoices(selection);
+                        StageSelection();
                         dialog.DialogResult = DialogResult.OK;
                     } catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "地址无效", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
                 };
@@ -569,7 +608,7 @@ namespace GermanyProxyManager
             edgeLease.SetEnabled(false);
             try { RunCleanup(); cleanupDone = true; return true; }
             catch (Exception ex) {
-                try { File.AppendAllText(Path.Combine(RouterDir, "cleanup-errors.log"), DateTime.UtcNow.ToString("o") + " " + ex.Message + Environment.NewLine); } catch { }
+                history.Add(EventKind.Conflict,Current(),Fault.Unknown);
                 if (interactive) MessageBox.Show("停止未完成，程序仍保留：" + ex.Message,
                     "停止失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
@@ -590,13 +629,22 @@ namespace GermanyProxyManager
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             info.RedirectStandardError = true;
-            Process process = Process.Start(info);
-            Task<string> errorRead = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(timeoutMs))
-                throw new InvalidOperationException("操作超时");
-            if (process.ExitCode != 0)
-                throw new InvalidOperationException(errorRead.Wait(750) ? "应用失败：" + errorRead.Result.Trim() : "应用未完成，请检查出口。");
+            info.RedirectStandardInput = info.RedirectStandardOutput = true;
+            using(Process process=Process.Start(info)) {
+                process.StandardInput.Close();
+                process.BeginOutputReadLine();
+                Task<string> errorRead = process.StandardError.ReadToEndAsync();
+                if(!process.WaitForExit(timeoutMs)) {
+                    if(!process.HasExited)process.Kill();
+                    throw new InvalidOperationException("操作超时");
+                }
+                if(process.ExitCode!=0) {
+                    string detail=errorRead.Wait(750)?errorRead.Result:"";
+                    var code=System.Text.RegularExpressions.Regex.Match(detail.Replace("\\r","").Replace("\\n",""),
+                        @"PREFLIGHT_[A-Z_]+(?:(?:ssh|vless)_[a-fA-F0-9.:]+)?");
+                    throw new InvalidOperationException(code.Success?code.Value:"操作未完成，请检查网络诊断。");
+                }
+            }
         }
-
     }
 }

@@ -7,7 +7,7 @@ $exe=Join-Path $root 'strict-germany-core.exe'
 $mutex=[Threading.Mutex]::new($false,'Local\StrictGermanyRoute18485')
 $held=$false
 function Assert-SameSelection {
-    if((Get-Content -LiteralPath "$root\enabled.txt" -Raw).Trim() -ne 'true' -or
+    if((Test-Path -LiteralPath "$root\exit-blocked.txt") -or (Get-Content -LiteralPath "$root\enabled.txt" -Raw).Trim() -ne 'true' -or
        [IO.File]::GetLastWriteTimeUtc($path).Ticks -ne $Stamp){throw 'Selection changed'}
     $listener=Get-RouteListener 18485
     if([int]$listener.OwningProcess -ne $ExpectedOwner){throw 'Listener changed'}

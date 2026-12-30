@@ -13,3 +13,4 @@ Test-*
 !tests/Test-ProtectedAuthBrowser.ps1
 Update-Germany-Upstreams.ps1
 ui-check.png
+!diagnostics/Test-ApplicationCoverage.ps1

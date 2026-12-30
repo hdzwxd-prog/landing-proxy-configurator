@@ -23,6 +23,32 @@ function Get-VultrTlsNode($CurrentNode, $Directory) {
     }
 }
 
+# This installation's VLESS identity must still resolve to the pinned VPS.
+# No UUID, user login or server path is sent to the resolver.
+function Test-DestinationBinding($Source,$Target) {
+    if($Target.type -ne 'vless'){return $true}
+    if($Target.servername -notmatch '^[a-zA-Z0-9.-]+$'){return $false}
+    $question=[uri]::EscapeDataString($Target.servername)
+    foreach($base in 'https://dns.google/resolve','https://cloudflare-dns.com/dns-query'){
+        try {
+            $q=[Net.HttpWebRequest]::Create($base+'?type=A&name='+$question)
+            $q.Proxy=[Net.WebProxy]::new('127.0.0.1',[int]$Source.port)
+            $q.Accept='application/dns-json'
+            $q.AllowAutoRedirect=$false
+            $q.KeepAlive=$false
+            $q.Timeout=$q.ReadWriteTimeout=4000
+            $response=$q.GetResponse()
+            try {
+                $reader=[IO.StreamReader]::new($response.GetResponseStream())
+                try {$record=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose()}
+            } finally {$response.Dispose()}
+            $addresses=@($record.Answer|Where-Object type -eq 1|ForEach-Object {$_.data}|Sort-Object -Unique)
+            if($record.Status -eq 0 -and $addresses.Count){return ($addresses.Count -eq 1 -and $addresses[0] -eq $Target.server)}
+        } catch {continue}
+    }
+    return $false
+}
+
 function Test-RouteCandidate($Directory,$Source,$Target) {
     $local=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     try {$local.Start();$probePort=$local.LocalEndpoint.Port} finally {$local.Stop()}
@@ -58,15 +84,17 @@ function Test-RouteCandidate($Directory,$Source,$Target) {
         } while($timer.ElapsedMilliseconds -lt 4500)
         foreach($url in @('https://api.ipify.org','https://ipinfo.io/ip')){
             if(!$ready -or $ready.OwningProcess -ne $child.Id -or $child.HasExited){throw 'Probe listener changed'}
-            $answer=& "$env:WINDIR\System32\curl.exe" -q --silent --fail --proxy "http://127.0.0.1:$probePort" --connect-timeout 5 --max-time 7 --max-filesize 128 $url
+            $answer=& "$env:WINDIR\System32\curl.exe" -q --silent --fail --proxy "http://127.0.0.1:$probePort" --connect-timeout 5 --max-time 7 --max-filesize 128 --proto =https --write-out ":%{http_code}" $url
             $code=$LASTEXITCODE
             $ready=Get-RouteListener $probePort
             if($child.HasExited -or $ready.OwningProcess -ne $child.Id){throw 'Probe listener changed'}
             if($code -ne 0){continue}
             $ip=$null
-            if(![Net.IPAddress]::TryParse("$answer".Trim(),[ref]$ip)){continue}
+            if(($answer -join "") -notmatch '(?s)^([0-9a-fA-F:.]+)\s*:200$' -or ![Net.IPAddress]::TryParse($Matches[1],[ref]$ip)){continue}
             if($ip.ToString() -eq $Target.server -or ($Target.server -eq '192.248.188.234' -and
                $ip.ToString() -eq '2a05:f480:1800:2d04:5400:5ff:fe92:1848')){return $true}
+            $reported=$ip.ToString()
+            [Console]::Error.WriteLine('PREFLIGHT_IP_MISMATCH_'+$Target.type+'_'+$reported)
             throw 'PREFLIGHT_IP_MISMATCH'
         }
         return $false
@@ -84,12 +112,15 @@ function Test-RouteCandidate($Directory,$Source,$Target) {
 function Select-VerifiedNode($Directory,$Source,$Options) {
     $listenerBefore=Get-RouteListener $Source.port
     if(!$listenerBefore){throw 'PREFLIGHT_UPSTREAM'}
+    $dnsRejected=$false
     foreach($targetNode in $Options){
         if(!$targetNode){continue}
+        if(!(Test-DestinationBinding $Source $targetNode)){$dnsRejected=$true;continue}
         if(Test-RouteCandidate $Directory $Source $targetNode){
             if((Get-RouteListener $Source.port).OwningProcess -ne $listenerBefore.OwningProcess){throw 'PREFLIGHT_UPSTREAM'}
             return $targetNode
         }
     }
+    if($dnsRejected){throw 'PREFLIGHT_DNS'}
     throw 'PREFLIGHT_UNREACHABLE'
 }
